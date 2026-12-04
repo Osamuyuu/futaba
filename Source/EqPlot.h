@@ -57,6 +57,8 @@ public:
     const juce::Image& testMaskImage() const noexcept { return maskImage; }      // one pixel row, a column per graph pixel
     const std::vector<float>& testMaskColumns (int post) const noexcept { return post != 0 ? colPost : colPre; }
     static juce::Colour maskColour (float amount, bool light) noexcept;
+    const std::vector<float>& testRefCurve() const noexcept { return refCurve; }   // dB per curve point (2 px apart)
+    float testAnalyzerY (float dbfs) const { return analyzerY (dbfs); }
     juce::Component& getMaskStrip() { return maskStrip; }
     juce::Component& getGroupBar() { return groupBar; }
     ChoiceButton& getMaskTypeButton() { return maskType; }
@@ -93,6 +95,7 @@ private:
     void drawMasking (juce::Graphics&);
     void updateMaskDetail (bool fresh, float dt);
     void buildMaskImage();
+    void buildRefCurve();
     static float bandValueAt (const float* bands, float hz) noexcept;
     void drawCurves (juce::Graphics&);
     void drawHandles (juce::Graphics&);
@@ -139,6 +142,7 @@ private:
     float maskRt[2][kMaskBands] {}, maskHist[2][kMaskBands] {}, refDb[kMaskBands] {};
     bool maskValid = false;
     juce::Image maskImage;
+    std::vector<float> refCurve, refWork;             // the reference spectrum, dB on the analyzer scale per curve point
     std::vector<float> colPost, colPre;               // masking amount per pixel column, before the fine structure
     std::unique_ptr<juce::dsp::FFT> maskFft;
     int maskFftOrder = 0;

@@ -606,6 +606,35 @@ int main (int argc, char* argv[])
             check1 ("  rendered: the top of an unmasked column (9 kHz) is plain background", ! tinted (shot.getPixelAt (sx0, yTop)));
         }
 
+        // the reference spectrum line: one smooth curve, no plateaus, steps or vertical jumps
+        {
+            const auto& rc = plot.testRefCurve();
+            const float bottom = plot.testAnalyzerY (-96.0f);
+            std::vector<float> ys;          // pixel heights of the visible part
+            int first = -1;
+            for (int i = 0; i < (int) rc.size(); ++i)
+                if (rc[(size_t) i] > -96.0f) { if (first < 0) first = i; ys.push_back (plot.testAnalyzerY (rc[(size_t) i])); }
+                else if (first >= 0) break;
+            float maxStep = 0.0f, maxBend = 0.0f;
+            int flat = 0, longestFlat = 0;
+            for (size_t i = 1; i < ys.size(); ++i)
+            {
+                const float d = ys[i] - ys[i - 1];
+                maxStep = jmax (maxStep, std::abs (d));
+                if (i >= 2) maxBend = jmax (maxBend, std::abs (d - (ys[i - 1] - ys[i - 2])));
+                flat = std::abs (d) < 0.02f ? flat + 1 : 0;
+                longestFlat = jmax (longestFlat, flat);
+            }
+            float span = 0.0f;
+            for (float y : ys) span = jmax (span, bottom - y);
+            say ("  reference line: " + String ((int) ys.size()) + " visible points, height span " + String (span, 0) + " px, largest step between neighbouring points "
+                 + String (maxStep, 2) + " px, largest change of slope " + String (maxBend, 2) + " px, longest level run " + String (longestFlat) + " points");
+            check1 ("  reference line drawn over a good part of the graph", (int) rc.size() > 100 && (int) ys.size() > 100 && span > 100.0f);
+            check1 ("  reference line: no vertical jumps (under 12 px between points 2 px apart)", maxStep < 12.0f);
+            check1 ("  reference line: no corners (slope changes by under 2 px from one point to the next)", maxBend < 2.0f);
+            check1 ("  reference line: no plateaus (never level for more than 8 points)", longestFlat <= 8);
+        }
+
         // cut this track where they collide: post EQ masking drops below pre EQ, and what the EQ took away shows pale
         setP (bp (2, "gT"), -12.0f); setP (bp (2, "gN"), -12.0f); setP (bp (2, "qT"), 0.6f); setP (bp (2, "qN"), 0.6f);
         runAudio (5.0, procB.get(), 2.0f);

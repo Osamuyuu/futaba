@@ -33,7 +33,7 @@ struct Palette
     juce::Colour overlayVeil, overlayBox;
     juce::Colour nodes[6];
     juce::Colour transient, tonal, both;        // the two streams and "same for both"
-    juce::Colour mask, maskLine;                // masking detection
+    juce::Colour maskLine;                      // masking detection: the reference spectrum, the title
     juce::Colour assign[4];                     // curves of bands assigned to Left, Right, Mid, Side
     juce::Colour gainChange;                    // dynamics gain-change meters
 

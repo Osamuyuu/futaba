@@ -84,7 +84,6 @@ namespace
         p.transient = c (0xff6fdc7a);
         p.tonal = c (0xff5aa9ff);
         p.both = c (0xfff0f0f0);
-        p.mask = c (0xffff707a);
         p.maskLine = c (0xffffd98a);        // the reference spectrum: pale amber, clear of the purple-to-red bands
         const juce::uint32 a[] = { 0xfff0d24a, 0xffff7fc0, 0xffff9a3c, 0xffb78cff };
         for (int i = 0; i < 4; ++i)
@@ -147,7 +146,6 @@ namespace
         p.transient = c (0xff3da352);       // green, as in the node palette
         p.tonal = c (0xff2b8fd6);           // blue
         p.both = c (0xff8c4766);            // plum: the curve colour
-        p.mask = c (0xffee2848);
         p.maskLine = c (0xff7a1036);        // the reference spectrum: deep wine, drawn with a white halo
         const juce::uint32 a[] = { 0xffc79a00, 0xffe0559f, 0xffe87722, 0xff8a5fd0 };
         for (int i = 0; i < 4; ++i)

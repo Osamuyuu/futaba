@@ -589,6 +589,7 @@ void EqPlot::tick (bool fresh, float dt)
     updateAnalyzer (fresh, dt);
     updateMasking (fresh, dt);
     buildMaskImage();
+    buildRefCurve();
 
     if (maskOn)
     {
@@ -722,28 +723,67 @@ void EqPlot::drawMasking (juce::Graphics& g)
         }
     }
 
-    // the reference track's spectrum on the analyzer scale (critical-band envelope, band level spread over the
-    // band's width), with a halo so it reads on top of the colour bands
+    // the reference track's spectrum (see buildRefCurve), with a halo so it reads on top of the colour bands
+    if ((int) refCurve.size() == nPts)
     {
-        const float anBin = (float) axisSr / (float) (1 << juce::jmax (10, fftOrder));
-        float env[kMaskBands];
-        for (int b = 0; b < kMaskBands; ++b)
-        {
-            const float width = (float) (maskBandEdgeHz (b + 1) - maskBandEdgeHz (b));
-            env[b] = juce::jmax (refDb[juce::jmax (0, b - 1)], refDb[b], refDb[juce::jmin (kMaskBands - 1, b + 1)])
-                     + 10.0f * std::log10 (juce::jmin (1.0f, anBin / width));
-        }
         juce::Path path;
+        bool open = false;
         for (int i = 0; i < nPts; ++i)
         {
-            const float x = graph.getX() + (float) i * 2.0f, y = analyzerY (bandValueAt (env, ptFreq[(size_t) i]));
-            if (i == 0) path.startNewSubPath (x, y);
+            if (refCurve[(size_t) i] < kAnBottom - 2.0f)     // below the scale: the line ends at the bottom edge
+            {
+                open = false;
+                continue;
+            }
+            const float x = graph.getX() + (float) i * 2.0f, y = analyzerY (refCurve[(size_t) i]);
+            if (! open) { path.startNewSubPath (x, y); open = true; }
             else        path.lineTo (x, y);
         }
         g.setColour ((p.light ? juce::Colours::white : juce::Colours::black).withAlpha (0.55f));
         g.strokePath (path, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour (p.maskLine);
         g.strokePath (path, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+}
+
+// The reference track's spectrum as one smooth curve on the analyzer scale: its band levels (spread over each
+// band's width, so they compare with analyzer bins) read between the band centres and smoothed along frequency
+// with a Gaussian a sixth of an octave wide. No plateaus, steps or vertical jumps: a band-limited signal falls
+// away steeply but round.
+void EqPlot::buildRefCurve()
+{
+    refCurve.clear();
+    if (pMaskOn->getValue() < 0.5f || ! maskValid || nPts < 2)
+        return;
+    const float anBin = (float) axisSr / (float) (1 << juce::jmax (10, fftOrder));
+    const float floorDb = kAnBottom - 12.0f;
+    float dens[kMaskBands];
+    for (int b = 0; b < kMaskBands; ++b)
+    {
+        const float width = (float) (maskBandEdgeHz (b + 1) - maskBandEdgeHz (b));
+        dens[b] = juce::jmax (floorDb, refDb[b] + 10.0f * std::log10 (juce::jmin (1.0f, anBin / width)));
+    }
+    refWork.resize ((size_t) nPts);
+    for (int i = 0; i < nPts; ++i)
+    {
+        // straight lines between the band centres; the smoothing below rounds them
+        const float pos = juce::jlimit (0.0f, (float) (kMaskBands - 1), ((float) hzToBark (ptFreq[(size_t) i]) + 0.2f) * 3.0f - 0.5f);
+        const int k = juce::jmin (kMaskBands - 2, (int) pos);
+        refWork[(size_t) i] = dens[k] + (dens[k + 1] - dens[k]) * (pos - (float) k);
+    }
+    const float sigma = juce::jmax (2.0f, (float) (nPts - 1) / (6.0f * std::log2 (kMaxHz / kMinHz)));   // points per sixth of an octave
+    const int radius = juce::roundToInt (3.0f * sigma);
+    refCurve.resize ((size_t) nPts);
+    for (int i = 0; i < nPts; ++i)
+    {
+        float sum = 0.0f, wsum = 0.0f;
+        for (int d = -radius; d <= radius; ++d)
+        {
+            const float w = std::exp (-0.5f * (float) (d * d) / (sigma * sigma));
+            sum += w * refWork[(size_t) juce::jlimit (0, nPts - 1, i + d)];
+            wsum += w;
+        }
+        refCurve[(size_t) i] = sum / wsum;
     }
 }
 

@@ -1,0 +1,1391 @@
+#include "EqPlot.h"
+
+namespace fx
+{
+
+namespace
+{
+    constexpr float kMinHz = 20.0f, kMaxHz = 20000.0f;
+    constexpr float kAnTop = 0.0f, kAnBottom = -96.0f;      // analyzer scale, dBFS
+    constexpr float kHandleR = 10.0f, kRangeR = 6.5f, kTabOffset = 16.0f;
+    const float kZoomRanges[4] = { 6.0f, 12.0f, 18.0f, 30.0f };
+    const char* const kGroupNames[6] = { "Main", "Mid", "Side", "Left", "Right", "View All" };
+}
+
+EqPlot::EqPlot (FxAudioProcessor& p)
+    : proc (p),
+      maskTitle ("MASKING", 12.5f, true),
+      sensLabel ("Sensitivity", 12.5f, false, juce::Justification::centredRight),
+      refLabel ("Reference", 12.5f, false, juce::Justification::centredRight),
+      nameLabel (ko (u8"이 트랙 이름"), 12.5f, false, juce::Justification::centredRight),
+      maskType (p.apvts, pid::maskType),
+      maskSens (p.apvts, pid::maskSens)
+{
+    for (int b = 0; b < kNumBands; ++b)
+        refs[b].init (proc.apvts, b);
+    pScale[0] = proc.apvts.getParameter (pid::sclT);
+    pScale[1] = proc.apvts.getParameter (pid::sclN);
+    pMaskOn = proc.apvts.getParameter (pid::maskOn);
+    pMaskType = proc.apvts.getParameter (pid::maskType);
+    pMaskSens = proc.apvts.getParameter (pid::maskSens);
+    pMaskDir = proc.apvts.getParameter (pid::maskDir);
+    pMaskRef = proc.apvts.getParameter (pid::maskRef);
+    const juce::String* an[6] = { &pid::anOn, &pid::anSrc, &pid::anRoute, &pid::anRes, &pid::anDecay, &pid::anFreeze };
+    for (int i = 0; i < 6; ++i)
+        pAn[i] = proc.apvts.getParameter (*an[i]);
+
+    for (auto& row : maskRt)   for (auto& v : row) v = 0.0f;
+    for (auto& row : maskHist) for (auto& v : row) v = 0.0f;
+    for (auto& v : refDb) v = -200.0f;
+
+    // masking controls
+    maskTitle.colour = [] { return pal().maskLine; };
+    maskStrip.addAndMakeVisible (maskTitle);
+    maskStrip.addAndMakeVisible (maskType);
+    maskStrip.addAndMakeVisible (sensLabel);
+    maskStrip.addAndMakeVisible (maskSens);
+    maskStrip.addAndMakeVisible (refLabel);
+    maskStrip.addAndMakeVisible (maskRef);
+    maskStrip.addAndMakeVisible (maskDir);
+    maskStrip.addAndMakeVisible (nameLabel);
+    maskStrip.addAndMakeVisible (nameEdit);
+    addChildComponent (maskStrip);
+
+    maskRef.onClick = [this]
+    {
+        juce::Component::SafePointer<EqPlot> safe (this);
+        createReferenceMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&maskRef),
+                                             [safe] (int r) { if (safe != nullptr) safe->referenceMenuChosen (r); });
+    };
+    maskDir.onClick = [this] { setPlainGesture (pMaskDir, pMaskDir->getValue() > 0.5f ? 0.0f : 1.0f); };
+    nameEdit.setEditable (true, true, false);
+    nameEdit.setFont (uiFont (13.5f));
+    nameEdit.setJustificationType (juce::Justification::centredLeft);
+    nameEdit.setMinimumHorizontalScale (1.0f);
+    nameEdit.onTextChange = [this] { proc.setInstanceName (nameEdit.getText()); };
+
+    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금 가려지는 대역을 세로 띠로 / Histogram: 시간 평균을 위에서 내려오는 영역으로 (윤곽선 = EQ 전, 채움 = EQ 후) / Both"));
+    setHint (maskSens, ko (u8"Sensitivity — 낮추면 심하게 가려지는 곳만, 높이면 약한 마스킹까지 표시"));
+    setHint (maskRef, ko (u8"Reference — 비교할 다른 트랙(같은 플러그인을 꽂은 트랙) 또는 사이드체인 입력. 그 스펙트럼이 붉은 선으로 보입니다"));
+    setHint (maskDir, ko (u8"방향 — 이 트랙이 Reference를 가리는 곳 ↔ Reference가 이 트랙을 가리는 곳"));
+    setHint (nameEdit, ko (u8"다른 트랙의 Reference 목록에 보이는 이 트랙의 이름 (클릭해서 변경). DAW가 트랙 이름을 알려주면 그 이름을 씁니다"));
+
+    // curve group selector
+    for (int i = 0; i < 6; ++i)
+    {
+        groupButtons[i].setButtonText (kGroupNames[i]);
+        groupButtons[i].onClick = [this, i] { proc.uiCurveGroup = i; repaint(); };
+        setHint (groupButtons[i], ko (u8"Curve Group — 고른 채널 그룹의 곡선만 진하게 (View All: 전부). 소리는 바뀌지 않습니다"));
+        groupBar.addAndMakeVisible (groupButtons[i]);
+    }
+    addChildComponent (groupBar);
+
+    themeChanged();
+    setWantsKeyboardFocus (false);
+}
+
+void EqPlot::themeChanged()
+{
+    const auto& p = pal();
+    nameEdit.setColour (juce::Label::backgroundColourId, p.field);
+    nameEdit.setColour (juce::Label::outlineColourId, p.line);
+    nameEdit.setColour (juce::Label::textColourId, p.text);
+    nameEdit.setColour (juce::TextEditor::outlineColourId, p.line);
+    repaint();
+}
+
+//==============================================================================
+float EqPlot::rangeDb() const { return kZoomRanges[juce::jlimit (0, 3, proc.uiZoom)]; }
+float EqPlot::xForFreq (float hz) const
+{
+    return graph.getX() + graph.getWidth() * std::log (juce::jlimit (kMinHz, kMaxHz, hz) / kMinHz) / std::log (kMaxHz / kMinHz);
+}
+float EqPlot::freqForX (float x) const
+{
+    return kMinHz * std::pow (kMaxHz / kMinHz, juce::jlimit (0.0f, 1.0f, (x - graph.getX()) / juce::jmax (1.0f, graph.getWidth())));
+}
+float EqPlot::yForGain (float db) const { return graph.getCentreY() - db / rangeDb() * graph.getHeight() * 0.5f; }
+float EqPlot::gainForY (float y) const { return (graph.getCentreY() - y) / (graph.getHeight() * 0.5f) * rangeDb(); }
+float EqPlot::analyzerY (float dbfs) const
+{
+    return graph.getY() + graph.getHeight() * juce::jlimit (0.0f, 1.0f, (kAnTop - dbfs) / (kAnTop - kAnBottom));
+}
+float EqPlot::scaleFor (int s) const { return plainValue (pScale[s]) * 0.01f; }
+
+void EqPlot::fitZoom()
+{
+    float need = 3.0f;
+    for (auto& r : refs)
+    {
+        if (! r.isOn())
+            continue;
+        for (int s = 0; s < 2; ++s)
+        {
+            const float g = r.gain (s);
+            need = juce::jmax (need, std::abs (g));
+            if (r.dynFor (s))
+                need = juce::jmax (need, std::abs (g + plainValue (r.r[s])));
+        }
+    }
+    int z = 3;
+    for (int i = 0; i < 4; ++i)
+        if (kZoomRanges[i] >= need * 1.12f) { z = i; break; }
+    proc.uiZoom = z;
+    repaint();
+}
+
+int EqPlot::groupOf (int band) const
+{
+    switch (refs[band].panMode())
+    {
+        case AssignMid:   return 1;
+        case AssignSide:  return 2;
+        case AssignLeft:  return 3;
+        case AssignRight: return 4;
+        default:          return 0;
+    }
+}
+
+bool EqPlot::anyAssigned() const
+{
+    if (! proc.isStereo())
+        return false;
+    for (int b = 0; b < kNumBands; ++b)
+        if (refs[b].isOn() && groupOf (b) != 0)
+            return true;
+    return false;
+}
+
+void EqPlot::resized() { layoutChildren(); }
+
+void EqPlot::layoutChildren()
+{
+    const bool mask = pMaskOn->getValue() > 0.5f;
+    auto r = getLocalBounds();
+    if (mask)
+    {
+        auto strip = r.removeFromTop (32);
+        maskStrip.setBounds (strip);
+        auto s = maskStrip.getLocalBounds().reduced (8, 4);
+        maskTitle.setBounds (s.removeFromLeft (72));
+        maskType.setBounds (s.removeFromLeft (104));
+        sensLabel.setBounds (s.removeFromLeft (78));
+        s.removeFromLeft (5);
+        maskSens.setBounds (s.removeFromLeft (56));
+        refLabel.setBounds (s.removeFromLeft (76));
+        s.removeFromLeft (5);
+        maskRef.setBounds (s.removeFromLeft (juce::jlimit (110, 190, s.getWidth() - 420)));
+        s.removeFromLeft (8);
+        maskDir.setBounds (s.removeFromLeft (156));
+        const int nw = juce::jlimit (0, 170, s.getWidth() - 96);
+        nameEdit.setBounds (s.removeFromRight (nw));
+        s.removeFromRight (5);
+        nameLabel.setBounds (s.removeFromRight (juce::jmin (88, s.getWidth())));
+        nameLabel.setVisible (nw > 60);
+        nameEdit.setVisible (nw > 60);
+    }
+    maskStrip.setVisible (mask);
+    graph = r.toFloat().withTrimmedLeft (38.0f).withTrimmedRight (40.0f).withTrimmedTop (8.0f).withTrimmedBottom (20.0f);
+
+    const bool groups = anyAssigned();
+    groupBar.setVisible (groups);
+    if (groups)
+    {
+        const int bw = 62, gap = 3;
+        groupBar.setBounds ((int) graph.getX() + 6, (int) graph.getBottom() - 28, 6 * bw + 5 * gap, 22);
+        for (int i = 0; i < 6; ++i)
+            groupButtons[i].setBounds (i * (bw + gap), 0, bw, 22);
+    }
+    nPts = 0;      // the curves are rebuilt for the new width
+}
+
+void EqPlot::rebuildAxis()
+{
+    axisSr = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 48000.0;
+    nPts = juce::jmax (2, (int) (graph.getWidth() / 2.0f) + 1);
+    ptFreq.resize ((size_t) nPts);
+    sinSq.resize ((size_t) nPts);
+    for (int i = 0; i < nPts; ++i)
+    {
+        const float f = freqForX (graph.getX() + (float) i * 2.0f);
+        ptFreq[(size_t) i] = f;
+        const double w = 2.0 * juce::MathConstants<double>::pi * juce::jmin ((double) f, 0.499 * axisSr) / axisSr;
+        sinSq[(size_t) i] = std::sin (w * 0.5) * std::sin (w * 0.5);
+    }
+    for (auto& band : cache)    for (auto& c : band) c.type = -1;
+    for (auto& band : dynCache) for (auto& c : band) c.type = -1;
+    for (auto& t : trace)
+        t.assign ((size_t) nPts, -200.0f);
+}
+
+const std::vector<float>& EqPlot::bandCurve (BandCurve& c, int type, int slope, float f, float g, float q)
+{
+    if (c.type == type && c.slope == slope && c.f == f && c.g == g && c.q == q && c.sr == axisSr && (int) c.db.size() == nPts)
+        return c.db;
+    c.type = type; c.slope = slope; c.f = f; c.g = g; c.q = q; c.sr = axisSr;
+    c.db.resize ((size_t) nPts);
+    BandDesign d;
+    designBand (d, type, slope, f, g, q, axisSr);
+    const float scalarDb = (float) (20.0 * std::log10 (d.scalar));
+    for (int i = 0; i < nPts; ++i)
+    {
+        // |B(e^jw)|^2 written in phi = sin^2 (w / 2): no cancellation near w = 0, where the plain cosine form
+        // loses every digit for low-frequency filters
+        const double phi = sinSq[(size_t) i];
+        double db = scalarDb;
+        for (int k = 0; k < d.n; ++k)
+        {
+            const auto& s = d.s[k];
+            const double bs = s.b0 + s.b1 + s.b2, as = 1.0 + s.a1 + s.a2;
+            const double num = bs * bs - 4.0 * (s.b0 * s.b1 + 4.0 * s.b0 * s.b2 + s.b1 * s.b2) * phi + 16.0 * s.b0 * s.b2 * phi * phi;
+            const double den = as * as - 4.0 * (s.a1 + 4.0 * s.a2 + s.a1 * s.a2) * phi + 16.0 * s.a2 * phi * phi;
+            db += 10.0 * std::log10 (juce::jmax (1.0e-300, num) / juce::jmax (1.0e-300, den));
+        }
+        c.db[(size_t) i] = (float) juce::jlimit (-200.0, 200.0, db);
+    }
+    return c.db;
+}
+
+void EqPlot::updateCurves()
+{
+    const double sr = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 48000.0;
+    if (nPts == 0 || sr != axisSr)
+        rebuildAxis();
+
+    for (int g = 0; g < 5; ++g)
+    {
+        groupUsed[g] = false;
+        for (int s = 0; s < 2; ++s)
+            total[g][s].assign ((size_t) nPts, 0.0f);
+    }
+    dynTotal[0].assign ((size_t) nPts, 0.0f);
+    dynTotal[1].assign ((size_t) nPts, 0.0f);
+    dynShown = false;
+    const bool stereo = proc.isStereo();
+
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        const auto& r = refs[b];
+        if (! r.isOn())
+            continue;
+        const int grp = stereo ? groupOf (b) : 0;
+        groupUsed[grp] = true;
+        const int type = r.typeIndex(), slope = r.slopeIndex();
+        const int nsrc = r.nsrc != nullptr ? juce::roundToInt (plainValue (r.nsrc)) : (int) SrcBoth;
+        for (int s = 0; s < 2; ++s)
+        {
+            if (type == Notch && nsrc != SrcBoth && (nsrc == SrcTransient) != (s == kT))
+                continue;
+            const float f = plainValue (r.freq[s]), q = plainValue (r.q[s]);
+            const float g = r.gain (s) * scaleFor (s);
+            const auto& db = bandCurve (cache[b][s], type, slope, f, g, q);
+            auto& t = total[grp][s];
+            for (int i = 0; i < nPts; ++i)
+                t[(size_t) i] += db[(size_t) i];
+
+            if (grp == 0)
+            {
+                const float dyn = r.dynFor (s) ? proc.engine.bandDynDb[b][s].load (std::memory_order_relaxed) : 0.0f;
+                const std::vector<float>* dd = &db;
+                if (std::abs (dyn) > 0.05f)
+                {
+                    dd = &bandCurve (dynCache[b][s], type, slope, f, (r.gain (s) + dyn) * scaleFor (s), q);
+                    dynShown = true;
+                }
+                auto& dt = dynTotal[s];
+                for (int i = 0; i < nPts; ++i)
+                    dt[(size_t) i] += (*dd)[(size_t) i];
+            }
+        }
+    }
+}
+
+//==============================================================================
+void EqPlot::updateAnalyzer (bool fresh, float dt)
+{
+    const bool on = pAn[0]->getValue() > 0.5f;
+    const int src = juce::roundToInt (plainValue (pAn[1]));
+    const int route = juce::roundToInt (plainValue (pAn[2]));     // 0 pre, 1 post, 2 pre + post
+    const int res = juce::roundToInt (plainValue (pAn[3]));
+    const int decayIdx = juce::roundToInt (plainValue (pAn[4]));
+    const bool freeze = pAn[5]->getValue() > 0.5f;
+
+    bool want[kNumRings] {};
+    if (on)
+    {
+        const bool pre = route == 0 || (route == 2 && src == 0), post = route != 0;
+        switch (src)
+        {
+            case 0:  want[RingPreAll] = pre; want[RingPostAll] = post; break;
+            case 1:  want[post ? RingPostT : RingPreT] = true; want[post ? RingPostN : RingPreN] = true; break;
+            case 2:  want[post ? RingPostT : RingPreT] = true; break;
+            default: want[post ? RingPostN : RingPreN] = true; break;
+        }
+    }
+
+    int mult = 1;
+    while (axisSr > 60000.0 * mult && mult < 8) mult *= 2;
+    int order = 10 + juce::jlimit (0, 3, res);
+    for (int m = mult; m > 1; m /= 2) ++order;
+    if (fft == nullptr || order != fftOrder)
+    {
+        fftOrder = order;
+        fft = std::make_unique<juce::dsp::FFT> (order);
+        const int n = 1 << order;
+        fftWindow.resize ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            fftWindow[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) n);
+        fftWork.assign ((size_t) (2 * n), 0.0f);
+    }
+    const int n = 1 << fftOrder;
+    const float rates[4] = { 90.0f, 45.0f, 22.0f, 10.0f };
+    const float fall = freeze ? 0.0f : rates[juce::jlimit (0, 3, decayIdx)] * dt;
+    const float norm = 2.0f / ((float) n * 0.5f);     // a full-scale sine reads 0 dB (Hann: sum of the window = n / 2)
+
+    for (int r = 0; r < kNumRings; ++r)
+    {
+        traceOn[r] = want[r];
+        auto& tr = trace[r];
+        if (! want[r])
+        {
+            std::fill (tr.begin(), tr.end(), -200.0f);
+            continue;
+        }
+        if (! fresh)
+        {
+            for (auto& v : tr) v = juce::jmax (-200.0f, v - fall);
+            continue;
+        }
+        proc.engine.rings[r].read (fftWork.data(), n);
+        for (int i = 0; i < n; ++i)
+            fftWork[(size_t) i] *= fftWindow[(size_t) i];
+        std::fill (fftWork.begin() + n, fftWork.end(), 0.0f);
+        fft->performFrequencyOnlyForwardTransform (fftWork.data(), true);
+        const float binHz = (float) axisSr / (float) n;
+        for (int i = 0; i < nPts; ++i)
+        {
+            const float fLo = i > 0 ? std::sqrt (ptFreq[(size_t) i] * ptFreq[(size_t) i - 1]) : ptFreq[0];
+            const float fHi = i + 1 < nPts ? std::sqrt (ptFreq[(size_t) i] * ptFreq[(size_t) i + 1]) : ptFreq[(size_t) i];
+            const float bLo = fLo / binHz, bHi = fHi / binHz;
+            float mag;
+            if (bHi - bLo < 1.0f)
+            {
+                // fewer than one bin per point: interpolate
+                const float pos = juce::jlimit (0.0f, (float) (n / 2 - 1), ptFreq[(size_t) i] / binHz);
+                const int k = (int) pos;
+                const float fr = pos - (float) k;
+                mag = fftWork[(size_t) k] * (1.0f - fr) + fftWork[(size_t) juce::jmin (n / 2, k + 1)] * fr;
+            }
+            else
+            {
+                mag = 0.0f;
+                for (int k = juce::jmax (1, (int) std::ceil (bLo)); k <= juce::jmin (n / 2, (int) bHi); ++k)
+                    mag = juce::jmax (mag, fftWork[(size_t) k]);
+            }
+            const float db = 20.0f * std::log10 (mag * norm + 1.0e-10f);
+            tr[(size_t) i] = juce::jmax (db, tr[(size_t) i] - fall);
+        }
+    }
+}
+
+juce::String EqPlot::refName() const
+{
+    const int r = juce::roundToInt (plainValue (pMaskRef));
+    if (r == 0) return ko (u8"(선택 안 함)");
+    if (r == 1) return "Sidechain";
+    auto& reg = Registry::get();
+    if (! reg.slot (r - 2).used.load() || r - 2 == proc.getSlotIndex())
+        return ko (u8"(없음)");
+    return reg.getName (r - 2);
+}
+
+juce::PopupMenu EqPlot::createReferenceMenu() const
+{
+    juce::PopupMenu m;
+    const int cur = juce::roundToInt (plainValue (pMaskRef));
+    m.addItem (1, ko (u8"(선택 안 함)"), true, cur == 0);
+    m.addItem (2, ko (u8"Sidechain 입력"), true, cur == 1);
+    m.addSeparator();
+    auto& reg = Registry::get();
+    int others = 0;
+    for (int i = 0; i < kMaxInstances; ++i)
+    {
+        if (i == proc.getSlotIndex() || ! reg.slot (i).used.load())
+            continue;
+        m.addItem (3 + i, reg.getName (i), true, cur == i + 2);
+        ++others;
+    }
+    if (others == 0)
+        m.addItem (1000, ko (u8"다른 트랙에 이 플러그인을 꽂으면 여기에 나옵니다"), false, false);
+    return m;
+}
+
+void EqPlot::referenceMenuChosen (int r)
+{
+    if (r <= 0 || r >= 1000)
+        return;
+    setPlainGesture (pMaskRef, (float) (r - 1));
+}
+
+void EqPlot::updateMasking (bool, float dt)
+{
+    const bool on = pMaskOn->getValue() > 0.5f;
+    maskValid = false;
+    if (! on)
+        return;
+    proc.resolvePendingReference();
+
+    float pre[kMaskBands], post[kMaskBands], ref[kMaskBands];
+    float tPre = 0.0f, tPost = 0.0f, tRef = 0.0f;
+    if (! proc.getMaskingInputs (pre, tPre, post, tPost, ref, tRef))
+    {
+        for (auto& row : maskRt)   for (auto& v : row) v = 0.0f;
+        for (auto& row : maskHist) for (auto& v : row) v = 0.0f;
+        for (auto& v : refDb) v = -200.0f;
+        return;
+    }
+    maskValid = true;
+
+    // a track that has stopped publishing (transport stopped, plug-in bypassed by the host) counts as silent
+    auto& reg = Registry::get();
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const int r = juce::roundToInt (plainValue (pMaskRef));
+    const auto ownFrames = reg.slot (proc.getSlotIndex()).frames.load();
+    const auto refFrames = r >= 2 ? reg.slot (r - 2).frames.load() : ownFrames;
+    if (ownFrames != lastOwnFrames) { lastOwnFrames = ownFrames; lastOwnMs = now; }
+    if (refFrames != lastRefFrames) { lastRefFrames = refFrames; lastRefMs = now; }
+    if (now - lastOwnMs > 600.0)
+        for (int b = 0; b < kMaskBands; ++b) pre[b] = post[b] = -200.0f;
+    if (now - lastRefMs > 600.0)
+        for (int b = 0; b < kMaskBands; ++b) ref[b] = -200.0f;
+
+    const float sens = plainValue (pMaskSens) * 0.01f;
+    const bool refMasksThis = pMaskDir->getValue() > 0.5f;
+    float a[2][kMaskBands];
+    if (refMasksThis)
+    {
+        computeMasking (ref, tRef, pre, sens, a[0]);
+        computeMasking (ref, tRef, post, sens, a[1]);
+    }
+    else
+    {
+        computeMasking (pre, tPre, ref, sens, a[0]);
+        computeMasking (post, tPost, ref, sens, a[1]);
+    }
+    const float histCoef = juce::jlimit (0.0f, 1.0f, dt / 3.0f);       // about 3 s of history
+    for (int k = 0; k < 2; ++k)
+        for (int b = 0; b < kMaskBands; ++b)
+        {
+            maskRt[k][b] += (a[k][b] - maskRt[k][b]) * (a[k][b] > maskRt[k][b] ? 0.5f : juce::jlimit (0.0f, 1.0f, dt * 6.0f));
+            maskHist[k][b] += (a[k][b] - maskHist[k][b]) * histCoef;
+        }
+    for (int b = 0; b < kMaskBands; ++b)
+        refDb[b] += (ref[b] - refDb[b]) * (ref[b] > refDb[b] ? 0.6f : juce::jlimit (0.0f, 1.0f, dt * 8.0f));
+}
+
+void EqPlot::tick (bool fresh, float dt)
+{
+    const bool maskOn = pMaskOn->getValue() > 0.5f;
+    if (maskOn != maskStrip.isVisible() || anyAssigned() != groupBar.isVisible())
+        layoutChildren();
+
+    // a band just assigned to a channel: focus its curve group, as the selector would
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        const int grp = groupOf (b);
+        auto& last = lastGroup[b];
+        if (last >= 0 && grp != last && grp != 0 && refs[b].isOn() && proc.isStereo())
+            proc.uiCurveGroup = grp;
+        last = grp;
+    }
+
+    updateCurves();
+    updateAnalyzer (fresh, dt);
+    updateMasking (fresh, dt);
+
+    if (maskOn)
+    {
+        maskRef.setButtonText (refName());
+        maskDir.setButtonText (pMaskDir->getValue() > 0.5f ? ko (u8"Reference → 이 트랙") : ko (u8"이 트랙 → Reference"));
+        if (! nameEdit.isBeingEdited())
+        {
+            nameEdit.setText (proc.getDisplayName(), juce::dontSendNotification);
+            nameEdit.setEnabled (! proc.hasTrackName());
+        }
+    }
+    if (groupBar.isVisible())
+        for (int i = 0; i < 6; ++i)
+            groupButtons[i].setColour (juce::TextButton::buttonColourId, proc.uiCurveGroup == i ? pal().buttonOn : pal().field);
+    repaint();
+}
+
+//==============================================================================
+void EqPlot::drawGrid (juce::Graphics& g)
+{
+    const auto& p = pal();
+    g.setColour (p.bg);
+    g.fillRect (getLocalBounds());
+    g.setFont (uiFont (12.0f));
+
+    const float freqs[] = { 20, 30, 40, 50, 60, 80, 100, 200, 300, 400, 500, 600, 800, 1000, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 20000 };
+    for (float f : freqs)
+    {
+        const float x = xForFreq (f);
+        const bool major = f == 20 || f == 50 || f == 100 || f == 200 || f == 500 || f == 1000 || f == 2000 || f == 5000 || f == 10000 || f == 20000;
+        g.setColour (p.line.withMultipliedAlpha (major ? 1.0f : 0.45f));
+        g.drawVerticalLine (juce::roundToInt (x), graph.getY(), graph.getBottom());
+        if (major)
+        {
+            g.setColour (p.textDim);
+            const juce::String t = f >= 1000 ? juce::String (juce::roundToInt (f / 1000)) + "k" : juce::String (juce::roundToInt (f));
+            g.drawText (t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 2.0f, 40.0f, 16.0f), juce::Justification::centred, false);
+        }
+    }
+    const float range = rangeDb(), step = range / 3.0f;
+    for (int i = -3; i <= 3; ++i)
+    {
+        const float db = step * (float) i, y = yForGain (db);
+        g.setColour (i == 0 ? p.textDim.withAlpha (0.55f) : p.line);
+        g.drawHorizontalLine (juce::roundToInt (y), graph.getX(), graph.getRight());
+        g.setColour (p.textDim);
+        g.drawText ((db > 0 ? "+" : "") + juce::String (juce::roundToInt (db)), juce::Rectangle<float> (0.0f, y - 8.0f, graph.getX() - 5.0f, 16.0f),
+                    juce::Justification::centredRight, false);
+    }
+    if (pAn[0]->getValue() > 0.5f)
+    {
+        g.setColour (p.textDim.withMultipliedAlpha (0.75f));
+        for (float db = -12.0f; db >= -84.0f; db -= 12.0f)
+            g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (graph.getRight() + 4.0f, analyzerY (db) - 8.0f, 34.0f, 16.0f),
+                        juce::Justification::centredLeft, false);
+    }
+    g.setColour (p.line);
+    g.drawRect (graph.expanded (0.5f), 1.0f);
+}
+
+void EqPlot::drawAnalyzer (juce::Graphics& g)
+{
+    const auto& p = pal();
+    struct Style { int ring; juce::Colour fill, line; };
+    const Style styles[] = {
+        { RingPreAll,  p.spectrumTop.withMultipliedAlpha (0.75f), juce::Colours::transparentBlack },
+        { RingPostAll, p.both.withAlpha (0.10f), p.both.withAlpha (0.55f) },
+        { RingPreN,    p.tonal.withAlpha (0.28f), p.tonal.withAlpha (0.75f) },
+        { RingPostN,   p.tonal.withAlpha (0.28f), p.tonal.withAlpha (0.75f) },
+        { RingPreT,    p.transient.withAlpha (0.28f), p.transient.withAlpha (0.8f) },
+        { RingPostT,   p.transient.withAlpha (0.28f), p.transient.withAlpha (0.8f) },
+    };
+    for (auto& st : styles)
+    {
+        if (! traceOn[st.ring] || (int) trace[st.ring].size() != nPts)
+            continue;
+        const auto& tr = trace[st.ring];
+        juce::Path path;
+        bool any = false;
+        for (int i = 0; i < nPts; ++i)
+        {
+            const float x = graph.getX() + (float) i * 2.0f, y = analyzerY (tr[(size_t) i]);
+            any |= tr[(size_t) i] > kAnBottom;
+            if (i == 0) path.startNewSubPath (x, y);
+            else        path.lineTo (x, y);
+        }
+        if (! any)
+            continue;
+        if (! st.line.isTransparent())
+        {
+            g.setColour (st.line);
+            g.strokePath (path, juce::PathStrokeType (1.2f));
+        }
+        path.lineTo (graph.getRight(), graph.getBottom());
+        path.lineTo (graph.getX(), graph.getBottom());
+        path.closeSubPath();
+        g.setColour (st.fill);
+        g.fillPath (path);
+    }
+}
+
+void EqPlot::drawMasking (juce::Graphics& g)
+{
+    if (pMaskOn->getValue() < 0.5f)
+        return;
+    const auto& p = pal();
+    const int type = juce::roundToInt (plainValue (pMaskType));
+    auto edgeX = [this] (int e) { return xForFreq ((float) maskBandEdgeHz (e)); };
+
+    if (! maskValid)
+    {
+        g.setColour (p.textDim);
+        g.setFont (uiFont (14.0f));
+        g.drawText (juce::roundToInt (plainValue (pMaskRef)) == 1
+                        ? ko (u8"사이드체인 입력이 연결되지 않았습니다 — DAW에서 이 플러그인의 Sidechain에 비교할 트랙을 보내세요")
+                        : ko (u8"Reference를 고르세요 — 비교할 트랙에도 이 플러그인을 꽂으면 목록에 나옵니다"),
+                    graph.withHeight (26.0f).translated (0.0f, 6.0f), juce::Justification::centred, false);
+        return;
+    }
+
+    if (type == 0 || type == 2)     // realtime: vertical bands where masking happens right now (post EQ)
+    {
+        for (int b = 0; b < kMaskBands; ++b)
+        {
+            const float a = maskRt[1][b];
+            if (a < 0.03f)
+                continue;
+            const float x0 = juce::jmax (graph.getX(), edgeX (b)), x1 = juce::jmin (graph.getRight(), edgeX (b + 1));
+            if (x1 <= x0)
+                continue;
+            g.setColour (p.mask.withAlpha (0.05f + 0.26f * a));
+            g.fillRect (juce::Rectangle<float> (x0, graph.getY(), x1 - x0 + 0.5f, graph.getHeight()));
+        }
+    }
+    if (type == 1 || type == 2)     // histogram: average over time, growing down from the top
+    {
+        const float maxH = graph.getHeight() * 0.45f;
+        auto shape = [&] (int k, bool closed)
+        {
+            juce::Path path;
+            path.startNewSubPath (graph.getX(), graph.getY() + maskHist[k][0] * maxH);
+            for (int b = 0; b < kMaskBands; ++b)
+            {
+                const float x0 = juce::jlimit (graph.getX(), graph.getRight(), edgeX (b));
+                const float x1 = juce::jlimit (graph.getX(), graph.getRight(), edgeX (b + 1));
+                const float y = graph.getY() + maskHist[k][b] * maxH;
+                path.lineTo (x0, y);
+                path.lineTo (x1, y);
+            }
+            if (closed)
+            {
+                path.lineTo (graph.getRight(), graph.getY());
+                path.lineTo (graph.getX(), graph.getY());
+                path.closeSubPath();
+            }
+            return path;
+        };
+        g.setColour (p.mask.withAlpha (0.30f));
+        g.fillPath (shape (1, true));                      // post EQ: filled
+        g.setColour (p.maskLine);
+        g.strokePath (shape (0, false), juce::PathStrokeType (1.6f));   // pre EQ: outline
+    }
+
+    // the reference track's spectrum, on the analyzer scale (band level spread over the band's width)
+    {
+        const float anBin = (float) axisSr / (float) (1 << juce::jmax (10, fftOrder));
+        juce::Path path;
+        bool started = false;
+        for (int b = 0; b < kMaskBands; ++b)
+        {
+            // the strongest of the band and its neighbours: an envelope instead of a comb for harmonic material
+            const float width = (float) (maskBandEdgeHz (b + 1) - maskBandEdgeHz (b));
+            const float lvl = juce::jmax (refDb[juce::jmax (0, b - 1)], refDb[b], refDb[juce::jmin (kMaskBands - 1, b + 1)]);
+            const float db = lvl + 10.0f * std::log10 (juce::jmin (1.0f, anBin / width));
+            const float x = xForFreq ((float) maskBandCentreHz (b));
+            if (x < graph.getX() || x > graph.getRight())
+                continue;
+            const float y = analyzerY (db);
+            if (! started) { path.startNewSubPath (x, y); started = true; }
+            else           path.lineTo (x, y);
+        }
+        g.setColour (p.maskLine);
+        g.strokePath (path, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved));
+    }
+}
+
+void EqPlot::strokeCurve (juce::Graphics& g, const std::vector<float>& db, juce::Colour colour, float thickness,
+                          const std::vector<float>* other, bool wantSame, bool dashed)
+{
+    if ((int) db.size() != nPts)
+        return;
+    juce::Path path;
+    bool open = false;
+    for (int i = 0; i < nPts; ++i)
+    {
+        bool draw = true;
+        if (other != nullptr)
+        {
+            // a point belongs to the "same" run when it and a neighbour agree, so the runs meet without gaps
+            auto same = [&] (int k) { return k >= 0 && k < nPts && std::abs (db[(size_t) k] - (*other)[(size_t) k]) < 0.05f; };
+            const bool here = same (i);
+            draw = wantSame ? (here || (same (i - 1) && same (i + 1))) : (! here || ! same (i - 1) || ! same (i + 1));
+        }
+        if (! draw)
+        {
+            open = false;
+            continue;
+        }
+        const float x = graph.getX() + (float) i * 2.0f;
+        const float y = juce::jlimit (graph.getY() - 40.0f, graph.getBottom() + 40.0f, yForGain (db[(size_t) i]));
+        if (! open) { path.startNewSubPath (x, y); open = true; }
+        else        path.lineTo (x, y);
+    }
+    g.setColour (colour);
+    juce::PathStrokeType stroke (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    if (dashed)
+    {
+        const float dashes[] = { 6.0f, 4.0f };
+        juce::Path d;
+        stroke.createDashedStroke (d, path, dashes, 2);
+        g.fillPath (d);
+    }
+    else
+        g.strokePath (path, stroke);
+}
+
+void EqPlot::drawCurves (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const int sel = proc.uiCurveGroup;
+    const bool selecting = groupBar.isVisible() && sel != 5;
+    auto alphaFor = [&] (int grp) { return selecting && sel != grp ? 0.22f : 1.0f; };
+
+    // the band under the mouse / being dragged: its own contribution, shaded
+    const int hb = drag.band >= 0 ? drag.band : hoverBand;
+    if (hb >= 0 && refs[hb].isOn())
+    {
+        for (int s = 0; s < 2; ++s)
+        {
+            const auto& db = cache[hb][s].db;
+            if ((int) db.size() != nPts)
+                continue;
+            juce::Path area;
+            const float y0 = yForGain (0.0f);
+            area.startNewSubPath (graph.getX(), y0);
+            for (int i = 0; i < nPts; ++i)
+                area.lineTo (graph.getX() + (float) i * 2.0f, juce::jlimit (graph.getY(), graph.getBottom(), yForGain (db[(size_t) i])));
+            area.lineTo (graph.getRight(), y0);
+            area.closeSubPath();
+            g.setColour ((s == kT ? p.transient : p.tonal).withAlpha (0.13f));
+            g.fillPath (area);
+        }
+    }
+
+    // assigned groups: Mid, Side, Left, Right in their own colours (Transient solid, Tonal dashed where it differs)
+    const int colourIdx[5] = { -1, 2, 3, 0, 1 };
+    for (int grp = 1; grp < 5; ++grp)
+    {
+        if (! groupUsed[grp])
+            continue;
+        const auto c = p.assign[colourIdx[grp]].withMultipliedAlpha (alphaFor (grp));
+        strokeCurve (g, total[grp][kT], c, 2.0f, nullptr, false);
+        strokeCurve (g, total[grp][kN], c, 2.0f, &total[grp][kT], false, true);
+    }
+
+    // main: one curve where Transient and Tonal agree, green and blue where they differ
+    const float a = alphaFor (0);
+    if (dynShown)
+    {
+        strokeCurve (g, dynTotal[kN], p.tonal.withMultipliedAlpha (a), 1.1f, nullptr, false);
+        strokeCurve (g, dynTotal[kT], p.transient.withMultipliedAlpha (a), 1.1f, nullptr, false);
+    }
+    strokeCurve (g, total[0][kN], p.tonal.withMultipliedAlpha (a), 2.4f, &total[0][kT], false);
+    strokeCurve (g, total[0][kT], p.transient.withMultipliedAlpha (a), 2.4f, &total[0][kN], false);
+    strokeCurve (g, total[0][kT], p.both.withMultipliedAlpha (a), 2.4f, &total[0][kN], true);
+}
+
+juce::Point<float> EqPlot::handlePos (int band, int s) const
+{
+    const auto& r = refs[band];
+    const float y = juce::jlimit (graph.getY() + 4.0f, graph.getBottom() - 4.0f, yForGain (r.gain (s)));
+    return { xForFreq (plainValue (r.freq[s])), y };
+}
+
+juce::Point<float> EqPlot::tabPos (int band, int s) const
+{
+    auto pt = handlePos (band, kT);
+    // near the top / bottom edge the tabs sit beside the handle instead of above / below it
+    const bool sideways = pt.y - kTabOffset < graph.getY() + 3.0f || pt.y + kTabOffset > graph.getBottom() - 3.0f;
+    if (sideways)
+        return { pt.x + (s == kT ? -kTabOffset : kTabOffset), pt.y };
+    return { pt.x, pt.y + (s == kT ? -kTabOffset : kTabOffset) };
+}
+
+juce::Point<float> EqPlot::rangeHandlePos (int band, int s) const
+{
+    const auto& r = refs[band];
+    const auto h = handlePos (band, s);
+    const float y = juce::jlimit (graph.getY() + 4.0f, graph.getBottom() - 4.0f, yForGain (r.gain (s) + plainValue (r.r[s])));
+    const float near = juce::jmax (0.0f, 1.0f - std::abs (y - h.y) / 22.0f);
+    return { h.x + (s == kT ? -1.0f : 1.0f) * 20.0f * near, y };     // steps aside while it would sit on the gain handle
+}
+
+void EqPlot::drawHandles (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const int sel = proc.uiCurveGroup;
+    const bool selecting = groupBar.isVisible() && sel != 5;
+    g.setFont (uiFont (12.5f, true));
+
+    auto circle = [&] (juce::Point<float> c, float rad, juce::Colour fill, const juce::String& label, bool hot)
+    {
+        if (hot)
+        {
+            g.setColour (fill.withAlpha (0.25f));
+            g.fillEllipse (c.x - rad - 4.0f, c.y - rad - 4.0f, (rad + 4.0f) * 2.0f, (rad + 4.0f) * 2.0f);
+        }
+        g.setColour (fill);
+        g.fillEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f);
+        g.setColour (p.light ? juce::Colours::white : p.bg);
+        g.drawEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f, 1.3f);
+        if (label.isNotEmpty())
+        {
+            g.setColour (fill.getPerceivedBrightness() > 0.6f ? juce::Colour (0xff1a1a1a) : juce::Colours::white);
+            g.drawText (label, juce::Rectangle<float> (c.x - 14.0f, c.y - 9.0f, 28.0f, 18.0f), juce::Justification::centred, false);
+        }
+    };
+    auto tab = [&] (juce::Point<float> c, juce::Point<float> from, juce::Colour col, bool hot)
+    {
+        // a small arrow head pointing away from the handle
+        const auto dir = (c - from) / juce::jmax (1.0f, c.getDistanceFrom (from));
+        const juce::Point<float> nrm (-dir.y, dir.x);
+        juce::Path t;
+        const float len = hot ? 7.5f : 6.0f, w = hot ? 7.0f : 5.5f;
+        t.addTriangle (c + dir * len * 0.6f, c - dir * len * 0.5f + nrm * w, c - dir * len * 0.5f - nrm * w);
+        g.setColour (col);
+        g.fillPath (t);
+        g.setColour (p.light ? juce::Colours::white : p.bg);
+        g.strokePath (t, juce::PathStrokeType (1.0f));
+    };
+    auto rangeHandle = [&] (juce::Point<float> c, juce::Colour col, bool up, bool hot)
+    {
+        const float rad = hot ? kRangeR + 1.5f : kRangeR;
+        g.setColour (p.light ? juce::Colours::white : p.bg);
+        g.fillEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f);
+        g.setColour (col);
+        g.drawEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f, 1.6f);
+        juce::Path a;
+        const float h = 3.2f;
+        if (up) a.addTriangle (c.x - h, c.y + h * 0.6f, c.x + h, c.y + h * 0.6f, c.x, c.y - h);
+        else    a.addTriangle (c.x - h, c.y - h * 0.6f, c.x + h, c.y - h * 0.6f, c.x, c.y + h);
+        g.fillPath (a);
+    };
+
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        const auto& r = refs[b];
+        if (! r.isOn())
+            continue;
+        const float alpha = selecting && sel != groupOf (b) ? 0.3f : 1.0f;
+        const bool hot = b == hoverBand || b == drag.band;
+        const auto label = bandLabel (b);
+        const auto hT = handlePos (b, kT), hN = handlePos (b, kN);
+        const bool split = r.isSplit();
+
+        // dynamics range handles (under the gain handles)
+        const bool dT = r.dynFor (kT), dN = r.dynFor (kN);
+        if (dT || dN)
+        {
+            const auto rT = rangeHandlePos (b, kT), rN = rangeHandlePos (b, kN);
+            const float vT = plainValue (r.r[kT]), vN = plainValue (r.r[kN]);
+            const bool together = dT && dN && ! split && std::abs (vT - vN) < 0.05f;
+            if (together)
+            {
+                const juce::Point<float> c ((rT.x + rN.x) * 0.5f, rT.y);
+                g.setColour (p.both.withAlpha (0.5f * alpha));
+                g.drawLine (hT.x, hT.y, c.x, c.y, 1.0f);
+                rangeHandle (c, p.both.withMultipliedAlpha (alpha), vT >= 0.0f, hot && (hoverPart == PartRangeT || hoverPart == PartRangeN));
+            }
+            else
+            {
+                if (dN)
+                {
+                    g.setColour (p.tonal.withAlpha (0.5f * alpha));
+                    g.drawLine (hN.x, hN.y, rN.x, rN.y, 1.0f);
+                    rangeHandle (rN, p.tonal.withMultipliedAlpha (alpha), vN >= 0.0f, hot && hoverPart == PartRangeN);
+                }
+                if (dT)
+                {
+                    g.setColour (p.transient.withAlpha (0.5f * alpha));
+                    g.drawLine (hT.x, hT.y, rT.x, rT.y, 1.0f);
+                    rangeHandle (rT, p.transient.withMultipliedAlpha (alpha), vT >= 0.0f, hot && hoverPart == PartRangeT);
+                }
+            }
+        }
+
+        if (split)
+        {
+            g.setColour (p.textDim.withAlpha (0.5f * alpha));
+            g.drawLine (hT.x, hT.y, hN.x, hN.y, 1.0f);
+            circle (hN, kHandleR, p.tonal.withMultipliedAlpha (alpha), label, hot && hoverPart == PartN);
+            circle (hT, kHandleR, p.transient.withMultipliedAlpha (alpha), label, hot && hoverPart == PartT);
+        }
+        else
+        {
+            if (r.hasGain() || ! isNumbered (b))
+            {
+                tab (tabPos (b, kT), hT, p.transient.withMultipliedAlpha (alpha), hot && hoverPart == PartTabT);
+                tab (tabPos (b, kN), hT, p.tonal.withMultipliedAlpha (alpha), hot && hoverPart == PartTabN);
+            }
+            circle (hT, kHandleR, p.both.withMultipliedAlpha (alpha), label, hot && (hoverPart == PartBoth || hoverPart == PartArea));
+        }
+    }
+
+    // readout for the band in hand
+    const int rb = drag.band >= 0 ? drag.band : hoverBand;
+    if (rb >= 0 && refs[rb].isOn())
+    {
+        const auto& r = refs[rb];
+        juce::String t = bandLabel (rb) + "   ";
+        if (isNumbered (rb))
+        {
+            t << formatHz (plainValue (r.freq[0]));
+            if (r.hasGain())
+                t << "   T " << juce::String (plainValue (r.g[0]), 1) << "   Tn " << juce::String (plainValue (r.g[1]), 1) << " dB";
+        }
+        else
+            t << "T " << formatHz (plainValue (r.freq[0])) << "   Tn " << formatHz (plainValue (r.freq[1]));
+        t << "   Q " << juce::String (plainValue (r.q[0]), 2);
+        if (std::abs (plainValue (r.q[0]) - plainValue (r.q[1])) > 0.005f)
+            t << " / " << juce::String (plainValue (r.q[1]), 2);
+        g.setFont (uiFont (13.0f, true));
+        const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), t) + 16.0f;
+        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, 22.0f);
+        g.setColour (p.readoutBg);
+        g.fillRoundedRectangle (box, 3.0f);
+        g.setColour (p.light ? p.readoutLine : p.line);
+        g.drawRoundedRectangle (box, 3.0f, 1.0f);
+        g.setColour (p.text);
+        g.drawText (t, box, juce::Justification::centred, false);
+    }
+}
+
+void EqPlot::paint (juce::Graphics& g)
+{
+    if (nPts == 0)
+        updateCurves();
+    drawGrid (g);
+    {
+        juce::Graphics::ScopedSaveState save (g);
+        g.reduceClipRegion (graph.toNearestInt());
+        drawAnalyzer (g);
+        drawMasking (g);
+        drawCurves (g);
+        drawHandles (g);
+    }
+    if (pMaskOn->getValue() > 0.5f)
+    {
+        const auto& p = pal();
+        g.setColour (p.bar);
+        g.fillRect (maskStrip.getBounds());
+        g.setColour (p.line);
+        g.drawHorizontalLine (maskStrip.getBottom() - 1, 0.0f, (float) getWidth());
+    }
+}
+
+//==============================================================================
+EqPlot::Part EqPlot::hitTest (juce::Point<float> pt, int& band) const
+{
+    band = -1;
+    // nearest first; range handles and tabs win over the gain handle they overlap
+    float best = 1.0e9f;
+    Part part = PartNone;
+    auto consider = [&] (juce::Point<float> c, float rad, Part what, int b, float bias)
+    {
+        const float d = pt.getDistanceFrom (c);
+        if (d <= rad && d + bias < best)
+        {
+            best = d + bias;
+            part = what;
+            band = b;
+        }
+    };
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        const auto& r = refs[b];
+        if (! r.isOn())
+            continue;
+        const bool split = r.isSplit();
+        if (r.dynFor (kT)) consider (rangeHandlePos (b, kT), kRangeR + 3.0f, PartRangeT, b, -4.0f);
+        if (r.dynFor (kN)) consider (rangeHandlePos (b, kN), kRangeR + 3.0f, PartRangeN, b, -4.0f);
+        if (split)
+        {
+            consider (handlePos (b, kT), kHandleR + 2.0f, PartT, b, 0.0f);
+            consider (handlePos (b, kN), kHandleR + 2.0f, PartN, b, 0.0f);
+        }
+        else
+        {
+            if (r.hasGain() || ! isNumbered (b))
+            {
+                consider (tabPos (b, kT), 8.0f, PartTabT, b, -2.0f);
+                consider (tabPos (b, kN), 8.0f, PartTabN, b, -2.0f);
+            }
+            consider (handlePos (b, kT), kHandleR + 2.0f, PartBoth, b, 0.0f);
+        }
+    }
+    if (part != PartNone)
+        return part;
+
+    // the shaded area between a band's own curve and the 0 dB line
+    if (graph.contains (pt) && nPts > 1)
+    {
+        const int i = juce::jlimit (0, nPts - 1, juce::roundToInt ((pt.x - graph.getX()) / 2.0f));
+        const float y0 = yForGain (0.0f);
+        float bestDev = 0.0f;
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            if (! refs[b].isOn())
+                continue;
+            for (int s = 0; s < 2; ++s)
+            {
+                const auto& db = cache[b][s].db;
+                if ((int) db.size() != nPts)
+                    continue;
+                const float y = yForGain (db[(size_t) i]);
+                const float lo = juce::jmin (y, y0) - 5.0f, hi = juce::jmax (y, y0) + 5.0f;
+                const float dev = std::abs (y - y0);
+                if (dev > 6.0f && pt.y >= lo && pt.y <= hi && dev > bestDev)
+                {
+                    bestDev = dev;
+                    band = b;
+                }
+            }
+        }
+        if (band >= 0)
+            return PartArea;
+    }
+    return PartNone;
+}
+
+void EqPlot::gesture (int band, bool begin)
+{
+    const auto& r = refs[band];
+    juce::RangedAudioParameter* list[] = { r.freq[0], isNumbered (band) ? nullptr : r.freq[1], r.g[0], r.g[1], r.q[0], r.q[1], r.r[0], r.r[1] };
+    for (auto* p : list)
+        if (p != nullptr)
+        {
+            if (begin) p->beginChangeGesture();
+            else       p->endChangeGesture();
+        }
+}
+
+void EqPlot::setBandOn (int band, bool on)
+{
+    setPlainGesture (refs[band].on, on ? 1.0f : 0.0f);
+}
+
+void EqPlot::beginDrag (Part part, int band, juce::Point<float> at, const juce::ModifierKeys& mods)
+{
+    drag = {};
+    drag.part = part;
+    drag.band = band;
+    drag.start = at;
+    const auto& r = refs[band];
+    for (int s = 0; s < 2; ++s)
+    {
+        drag.f0[s] = plainValue (r.freq[s]);
+        drag.g0[s] = r.g[s] != nullptr ? plainValue (r.g[s]) : 0.0f;
+        drag.q0[s] = plainValue (r.q[s]);
+        drag.r0[s] = r.r[s] != nullptr ? plainValue (r.r[s]) : 0.0f;
+    }
+    gesture (band, true);
+    if (mods.isCommandDown() && mods.isAltDown())
+    {
+        // momentary solo while the mouse is down
+        drag.soloing = true;
+        proc.soloBandSrc.store (part == PartT || part == PartTabT || part == PartRangeT ? (int) TriTransient
+                                : part == PartN || part == PartTabN || part == PartRangeN ? (int) TriTonal : (int) TriBoth);
+        proc.soloBand.store (band);
+    }
+}
+
+void EqPlot::endDrag()
+{
+    if (drag.band < 0)
+        return;
+    gesture (drag.band, false);
+    if (drag.soloing)
+        proc.soloBand.store (-1);
+    drag = {};
+}
+
+void EqPlot::mouseMove (const juce::MouseEvent& e)
+{
+    lastMouse = e.position;
+    int b = -1;
+    const auto part = hitTest (e.position, b);
+    if (b != hoverBand || part != hoverPart)
+    {
+        hoverBand = b;
+        hoverPart = part;
+        repaint();
+    }
+}
+
+void EqPlot::mouseExit (const juce::MouseEvent&)
+{
+    hoverBand = -1;
+    hoverPart = PartNone;
+    repaint();
+}
+
+void EqPlot::mouseDown (const juce::MouseEvent& e)
+{
+    lastMouse = e.position;
+    int band = -1;
+    auto part = hitTest (e.position, band);
+    hoverBand = band;
+    hoverPart = part;
+
+    if (e.mods.isPopupMenu())
+    {
+        if (band >= 0)
+        {
+            juce::Component::SafePointer<EqPlot> safe (this);
+            createBandMenu (band).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                                                 [safe, band] (int r) { if (safe != nullptr) safe->bandMenuChosen (band, r); });
+        }
+        return;
+    }
+    if (band >= 0 && e.mods.isAltDown() && ! e.mods.isCommandDown())
+    {
+        setBandOn (band, false);
+        hoverBand = -1;
+        hoverPart = PartNone;
+        repaint();
+        return;
+    }
+    if (band < 0)
+    {
+        // empty spot: switch the next unused band on right here
+        if (! graph.contains (e.position) || e.mods.isAltDown())
+            return;
+        for (int b = 1; b <= 6 && band < 0; ++b)
+            if (! refs[b].isOn())
+                band = b;
+        if (band < 0)
+            return;
+        const auto& r = refs[band];
+        setPlainGesture (r.freq[0], freqForX (e.position.x));
+        if (r.hasGain())
+        {
+            const float gdb = juce::jlimit (-30.0f, 30.0f, gainForY (e.position.y));
+            setPlainGesture (r.g[0], gdb);
+            setPlainGesture (r.g[1], gdb);
+        }
+        setBandOn (band, true);
+        part = PartBoth;
+        hoverBand = band;
+        hoverPart = part;
+    }
+    beginDrag (part, band, e.position, e.mods);
+    repaint();
+}
+
+void EqPlot::mouseDrag (const juce::MouseEvent& e)
+{
+    lastMouse = e.position;
+    if (drag.band < 0)
+        return;
+    const auto& r = refs[drag.band];
+    const bool fine = e.mods.isCommandDown() && ! e.mods.isAltDown();
+    const float k = fine ? 0.2f : 1.0f;
+    const float dx = (e.position.x - drag.start.x) * k, dy = (e.position.y - drag.start.y) * k;
+    if (std::abs (dx) + std::abs (dy) > 0.5f)
+        drag.moved = true;
+    const float dDb = -dy / (graph.getHeight() * 0.5f) * rangeDb();
+    const float ratio = std::pow (kMaxHz / kMinHz, dx / juce::jmax (1.0f, graph.getWidth()));
+    const bool numbered = isNumbered (drag.band);
+    const Part part = drag.part;
+    const bool single = part == PartT || part == PartN || part == PartTabT || part == PartTabN;
+    const int stream = part == PartN || part == PartTabN || part == PartRangeN ? kN : kT;
+
+    if (part == PartRangeT || part == PartRangeN)
+    {
+        // the two range handles move together while they sit on top of each other
+        const bool together = r.dynFor (kT) && r.dynFor (kN) && ! r.isSplit() && std::abs (drag.r0[0] - drag.r0[1]) < 0.05f;
+        if (together)
+        {
+            const float d = juce::jlimit (-30.0f - juce::jmin (drag.r0[0], drag.r0[1]), 30.0f - juce::jmax (drag.r0[0], drag.r0[1]), dDb);
+            setPlainValue (r.r[0], drag.r0[0] + d);
+            setPlainValue (r.r[1], drag.r0[1] + d);
+        }
+        else
+            setPlainValue (r.r[stream], juce::jlimit (-30.0f, 30.0f, drag.r0[stream] + dDb));
+        return;
+    }
+
+    if (e.mods.isShiftDown())
+    {
+        // Shift: up / down changes Q, the frequency stays
+        const float qr = std::pow (2.0f, -dy / 50.0f);
+        if (single)
+            setPlainValue (r.q[stream], juce::jlimit (0.1f, 20.0f, drag.q0[stream] * qr));
+        else
+            for (int s = 0; s < 2; ++s)
+                setPlainValue (r.q[s], juce::jlimit (0.1f, 20.0f, drag.q0[s] * qr));
+        return;
+    }
+
+    if (numbered)
+    {
+        setPlainValue (r.freq[0], juce::jlimit (kMinHz, kMaxHz, drag.f0[0] * ratio));
+        if (r.hasGain())
+        {
+            if (single)
+                setPlainValue (r.g[stream], juce::jlimit (-30.0f, 30.0f, drag.g0[stream] + dDb));
+            else
+            {
+                const float d = juce::jlimit (-30.0f - juce::jmin (drag.g0[0], drag.g0[1]), 30.0f - juce::jmax (drag.g0[0], drag.g0[1]), dDb);
+                setPlainValue (r.g[0], drag.g0[0] + d);
+                setPlainValue (r.g[1], drag.g0[1] + d);
+            }
+        }
+    }
+    else
+    {
+        if (single)
+            setPlainValue (r.freq[stream], juce::jlimit (kMinHz, kMaxHz, drag.f0[stream] * ratio));
+        else
+        {
+            const float lo = juce::jmin (drag.f0[0], drag.f0[1]), hi = juce::jmax (drag.f0[0], drag.f0[1]);
+            const float rr = juce::jlimit (kMinHz / lo, kMaxHz / hi, ratio);
+            setPlainValue (r.freq[0], drag.f0[0] * rr);
+            setPlainValue (r.freq[1], drag.f0[1] * rr);
+        }
+    }
+}
+
+void EqPlot::mouseUp (const juce::MouseEvent&)
+{
+    endDrag();
+    repaint();
+}
+
+void EqPlot::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    int band = -1;
+    const auto part = hitTest (e.position, band);
+    if (band < 0 || (part != PartT && part != PartN))
+        return;
+    // the other handle snaps to the one that was double-clicked
+    const auto& r = refs[band];
+    const int from = part == PartT ? kT : kN, to = 1 - from;
+    if (isNumbered (band))
+        setPlainGesture (r.g[to], plainValue (r.g[from]));
+    else
+        setPlainGesture (r.freq[to], plainValue (r.freq[from]));
+    setPlainGesture (r.q[to], plainValue (r.q[from]));
+    repaint();
+}
+
+void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    int band = -1;
+    const auto part = hitTest (e.position, band);
+    if (band < 0 || w.deltaY == 0.0f)
+        return;
+    const auto& r = refs[band];
+    const float f = std::pow (1.15f, w.deltaY > 0.0f ? 1.0f : -1.0f);
+    for (int s = 0; s < 2; ++s)
+    {
+        if ((part == PartT && s == kN) || (part == PartN && s == kT))
+            continue;
+        setPlainGesture (r.q[s], juce::jlimit (0.1f, 20.0f, plainValue (r.q[s]) * f));
+    }
+}
+
+juce::PopupMenu EqPlot::createBandMenu (int band) const
+{
+    const auto& r = refs[band];
+    juce::PopupMenu m;
+    m.addSectionHeader ("Band " + bandLabel (band));
+    if (isNumbered (band))
+    {
+        m.addItem (1, "Enable Dynamics", r.hasGain(), r.dynMode() != TriOff);
+        m.addItem (2, "Convert to Dynamic Gain", r.hasGain());
+        juce::PopupMenu types;
+        for (int i = 0; i < kTypeNames.size(); ++i)
+            types.addItem (10 + i, kTypeNames[i], true, r.typeIndex() == i);
+        m.addSubMenu ("Type", types);
+    }
+    juce::PopupMenu slopes;
+    for (int i = 0; i < kSlopeNames.size(); ++i)
+        slopes.addItem (20 + i, kSlopeNames[i], true, r.slopeIndex() == i);
+    m.addSubMenu ("Slope", slopes);
+    m.addItem (30, "Join Transient and Tonal", r.isSplit());
+    m.addSeparator();
+    m.addItem (40, "Band Off");
+    m.addItem (41, "Reset Band");
+    return m;
+}
+
+void EqPlot::bandMenuChosen (int band, int result)
+{
+    const auto& r = refs[band];
+    if (result == 1)
+    {
+        setPlainGesture (r.dyn, r.dynMode() != TriOff ? (float) TriOff : (float) TriBoth);
+        if (r.dynMode() != TriOff)
+            for (int s = 0; s < 2; ++s)
+                if (std::abs (plainValue (r.r[s])) < 0.05f)
+                    setPlainGesture (r.r[s], -6.0f);     // somewhere visible to start from
+    }
+    else if (result == 2)
+    {
+        // the gain becomes the dynamics range, the static gain goes to 0
+        for (int s = 0; s < 2; ++s)
+        {
+            setPlainGesture (r.r[s], plainValue (r.g[s]));
+            setPlainGesture (r.g[s], 0.0f);
+        }
+        setPlainGesture (r.dyn, (float) TriBoth);
+    }
+    else if (result >= 10 && result < 16)
+        setPlainGesture (r.type, (float) (result - 10));
+    else if (result >= 20 && result < 25)
+        setPlainGesture (r.slope, (float) (result - 20));
+    else if (result == 30)
+    {
+        if (isNumbered (band)) setPlainGesture (r.g[1], plainValue (r.g[0]));
+        else                   setPlainGesture (r.freq[1], plainValue (r.freq[0]));
+        setPlainGesture (r.q[1], plainValue (r.q[0]));
+    }
+    else if (result == 40)
+        setBandOn (band, false);
+    else if (result == 41)
+    {
+        const auto prefix = pid::band (band, "");
+        for (auto* p : proc.getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+                if (rp->getParameterID().startsWith (prefix))
+                    setPlainGesture (rp, rp->convertFrom0to1 (rp->getDefaultValue()));
+    }
+    repaint();
+}
+
+juce::String EqPlot::getHint() const
+{
+    switch (hoverPart)
+    {
+        case PartBoth:
+            return ko (u8"밴드 핸들 — 드래그: 주파수·게인(Transient·Tonal 함께)   Shift+드래그/휠: Q   Ctrl: 정밀   Alt+클릭: 끄기   Ctrl+Alt+드래그: 솔로   우클릭: 메뉴");
+        case PartTabT:
+            return ko (u8"초록 탭 — 끌면 Transient만 따로 조절(핸들이 둘로 나뉨)");
+        case PartTabN:
+            return ko (u8"파랑 탭 — 끌면 Tonal만 따로 조절(핸들이 둘로 나뉨)");
+        case PartT:
+            return ko (u8"Transient 핸들(초록) — 드래그: Transient만   더블클릭: Tonal을 여기로 합치기   Shift/휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
+        case PartN:
+            return ko (u8"Tonal 핸들(파랑) — 드래그: Tonal만   더블클릭: Transient를 여기로 합치기   Shift/휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
+        case PartRangeT:
+        case PartRangeN:
+            return ko (u8"다이내믹 Range 핸들 — 위로: 확장(+)  아래로: 압축(−). 가는 곡선이 지금 실제로 움직이는 양입니다");
+        case PartArea:
+            return ko (u8"밴드 영역 — 드래그: Transient·Tonal을 간격 그대로 함께 이동   Shift/휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
+        case PartNone:
+        default:
+            return ko (u8"빈 곳 클릭: 그 주파수에 밴드 켜기   초록 = Transient   파랑 = Tonal   둘이 같으면 한 색   핸들 우클릭: 다이내믹스·타입");
+    }
+}
+
+float EqPlot::testTrace (int ring, float hz) const
+{
+    if ((int) trace[ring].size() != nPts || nPts == 0)
+        return -200.0f;
+    return trace[ring][(size_t) juce::jlimit (0, nPts - 1, juce::roundToInt ((xForFreq (hz) - graph.getX()) / 2.0f))];
+}
+
+float EqPlot::testCurveDb (int stream, float hz) const
+{
+    if ((int) total[0][stream].size() != nPts || nPts == 0)
+        return 0.0f;
+    return total[0][stream][(size_t) juce::jlimit (0, nPts - 1, juce::roundToInt ((xForFreq (hz) - graph.getX()) / 2.0f))];
+}
+
+} // namespace fx

@@ -1,0 +1,243 @@
+Futaba v1.0.0 — 트랜지언트 / 토널 분리 EQ (macOS: VST3 + AU, Apple Silicon / Intel 공용, macOS 10.15 이상)
+제작: Osamuyuu
+
+소리를 Transient(순간적으로 변하는 부분: 어택, 타격음, 자음)와 Tonal(지속되는 부분: 울림, 음정, 잔향)로
+나눈 뒤 각각 따로 EQ·다이내믹스·패닝을 겁니다. "킥의 어택만 올리고 울림은 그대로", "보컬의 치찰음만
+누르고 톤은 그대로" 같은 작업용입니다. 두 부분을 다시 합치면 원래 소리와 정확히 같으므로, 아무것도
+건드리지 않으면 소리는 변하지 않습니다.
+
+화면 색: 초록 = Transient, 파랑 = Tonal, 둘이 같은 값인 곳은 한 색(Sakura: 자두색, Dark: 흰색).
+곡선·핸들·미터·분석기 모두 같은 색을 씁니다.
+
+
+■ 설치 (권장: 보안 경고 없이)
+  1. 터미널(Terminal) 앱을 열고 아래 한 줄을 붙여 넣은 뒤 Enter
+       curl -fsSL https://raw.githubusercontent.com/Osamuyuu/futaba/main/install-mac.sh | bash
+     (터미널로 받은 파일에는 macOS가 '인터넷에서 받음' 표시를 붙이지 않아서
+      "Apple은 ... 악성 코드가 없음을 확인할 수 없습니다" 경고가 안 뜸. 예전 설치본도 교체됨)
+  2. Studio One / Logic 재시작 → 플러그인 목록 Osamuyuu > Futaba
+     설치 위치 (관리자 암호 필요 없음):
+       ~/Library/Audio/Plug-Ins/VST3/Futaba.vst3
+       ~/Library/Audio/Plug-Ins/Components/Futaba.component  (AU, Logic용)
+  이 압축 파일로 설치하는 경우: 터미널에서 이 폴더로 이동해  bash install.command
+     (macOS 15부터는 우클릭 → 열기로 경고를 넘길 수 없음. Finder에서 열려면
+      시스템 설정 → 개인정보 보호 및 보안 → '그래도 열기')
+  제거:  bash uninstall.command
+
+
+■ 화면 구성
+  위쪽 줄      프리셋, Undo/Redo, A/B, Analyzer, Masking, Zoom, 설정(톱니)
+  그래프       EQ 곡선과 핸들, 스펙트럼 분석기, 마스킹 표시
+  오른쪽       Transient / Tonal 미터, 마스터 컨트롤, 바이패스 3종
+  밴드 에디터  HP · 1~6 · LP 여덟 칸 (EQ 패널 / Pan 패널)
+  SPLIT 줄     분리 방식 조절 (Source, Transient Separation, Transient Decay, Smoothing)
+  맨 아래      마우스를 올린 컨트롤의 설명, 레이턴시
+
+
+■ 그래프에서 조작하기
+  처음 열면 모든 밴드가 꺼져 있습니다.
+
+  빈 곳 클릭               그 주파수·높이에 다음 빈 밴드(1~6)를 켬. 누른 채 끌면 바로 조절
+  핸들(번호 원) 드래그     주파수 + 게인. 핸들이 하나(둘이 같은 값)일 때는 Transient·Tonal이 함께 움직임
+  초록 / 파랑 탭 드래그    핸들 위아래의 작은 화살표. 끌면 Transient(초록)나 Tonal(파랑)만 따로 움직이고
+                           핸들이 둘로 나뉨
+  나뉜 핸들 드래그         그 쪽만 조절 (주파수는 1~6번 밴드에서 공용)
+  핸들 아닌 곳(색칠된 밴드 영역) 드래그   두 핸들이 간격을 유지한 채 함께 이동
+  나뉜 핸들 더블클릭       다른 쪽 핸들이 더블클릭한 핸들 위치로 합쳐짐
+  Option + 클릭               밴드 끄기
+  Shift + 드래그(위아래)   Q 조절.  마우스 휠도 Q
+  Cmd + 드래그            정밀 조절 (1/5 속도)
+  Cmd + Option + 드래그      누르고 있는 동안만 그 밴드 솔로
+  우클릭                   메뉴: Enable Dynamics / Convert to Dynamic Gain / Type / Slope /
+                           Join Transient and Tonal / Band Off / Reset Band
+
+  HP·LP는 그래프의 빈 곳 클릭으로는 켜지지 않습니다. 밴드 에디터의 HP / LP 버튼으로 켭니다.
+  HP·LP는 Transient와 Tonal의 컷오프를 따로 둘 수 있습니다(탭을 좌우로 끌기).
+
+  다이내믹 밴드: 작은 원 안의 화살표(▲ 확장 / ▼ 압축)가 Range 핸들입니다. 위아래로 끌어 한도를 정합니다.
+  다이내믹스가 작동하는 동안 가는 곡선이 "지금 실제로 걸리고 있는 게인"을 보여 줍니다.
+
+  Convert to Dynamic Gain: 지금의 Gain을 Range로 옮기고 Gain은 0으로 만듭니다
+  (평소엔 평탄하다가 신호가 Thresh를 넘을 때만 그만큼 올리거나 내리는 밴드가 됨).
+
+
+■ 밴드 에디터 (그래프 아래)
+  [EQ] [Pan]   EQ 패널 ↔ Pan 패널 전환 (Pan은 스테레오 트랙에서만)
+  [▼]          밴드 에디터 접기 / 펴기 (접으면 그래프가 커짐)
+  [Reset]      모든 밴드를 기본 상태(꺼짐)로
+  [Dyn x]      펼쳐 둔 다이내믹스 상세를 전부 접기
+
+  칸마다:
+  번호 / HP / LP 버튼   밴드 켜기·끄기
+  Type                  Low Shelf / Peak / Notch / High Shelf / Tilt Shelf / Bandpass (1~6번)
+  [»]                   다이내믹스 상세 펼치기 (1~6번)
+  [S]                   솔로: Transient / Both / Tonal 중 골라 그 밴드 대역만 듣기
+  [D]                   다이내믹스 켜기: Transient / Both / Tonal (1~6번)
+  Slope                 6 / 12 / 24 / 36 / 48 dB/oct
+  FREQ                  주파수. 1~6번은 공용, HP·LP는 Transient | Tonal 따로
+  GAIN                  Transient | Tonal 게인 (−30 ~ +30 dB). Notch일 때는 이 자리에 Notch Source
+                        (노치를 Transient / Both / Tonal 중 어디에 걸지)
+  RANGE                 다이내믹 한도. + 확장 / − 압축. "-" = 꺼짐. "-"에서 움직이면 다이내믹스가 켜짐
+  Q                     0.1 ~ 20
+
+  값 상자 (Transient | 링크 손잡이 | Tonal):
+    값 드래그           그 값만 조절 (위/오른쪽 = 증가)
+    가운데 손잡이 드래그  둘을 함께 조절. Gain·Range·Thresh·Pan은 차이(오프셋) 유지, Q·Ratio·시간은 비율 유지
+    가운데 손잡이 더블클릭  Tonal을 Transient 값에 맞춤
+    더블클릭            숫자 직접 입력 (예: 2.5k, -6, 25 ms, 1.5 s, auto)
+    Option + 클릭          기본값으로
+    Cmd + 드래그       정밀 조절
+
+  Slope가 하는 일
+    HP / LP             6 = 1차, 12~48 = Butterworth 2·4·6·8차. Q 1.0 = Butterworth, 올리면 컷오프에 피크
+    Shelf / Tilt        6 = 1차, 12~48 = Butterworth 셸프 2·4·6·8차. Q 1.0 = 평탄
+    Peak / Notch / Bandpass   6·12 = 한 단, 24 / 36 / 48 = 같은 필터 2 / 3 / 4단 (Peak는 게인을 단 수로 나눠 가짐)
+    Tilt Shelf          주파수를 중심으로 위는 +Gain/2, 아래는 −Gain/2
+
+  Transient와 Tonal을 같은 값으로 두면 일반 EQ 하나와 똑같이 작동합니다.
+
+
+■ 다이내믹 밴드 상세 ([»]로 펼침)
+  THRESH     −90 ~ 0 dB. 키 신호가 이 레벨을 넘으면 작동
+  RATIO      1:1 ~ 20:1. 2:1이면 Thresh를 넘은 양을 절반으로 압축(Range −) / 두 배로 확장(Range +),
+             단 Range 한도까지만
+  ATTACK     Auto 또는 0.5 ~ 500 ms  (값을 맨 아래로 내리거나 auto 입력 → Auto)
+  RELEASE    Auto 또는 5 ms ~ 5 s
+  KEY        Split = Transient는 Transient 신호, Tonal은 Tonal 신호로 감지
+             All = 둘 다 나누기 전 신호로 감지
+             External = 사이드체인 입력으로 감지
+  WIDTH      Band = 그 밴드 대역만 감지 / Full(Full Spectrum) = 전 대역 감지
+  GAIN CHANGE  지금 걸리는 게인 (왼쪽 Transient, 오른쪽 Tonal)
+
+  Auto의 정의 (이 플러그인이 정한 값)
+    밴드 Attack   밴드 주파수의 8주기 (2 ~ 50 ms 범위). 예: 1 kHz → 8 ms, 100 Hz → 50 ms
+    밴드 Release  위 값의 10배 (40 ~ 400 ms 범위). 예: 1 kHz → 80 ms
+    Transient 쪽은 Attack을 1/4, Release를 1/2로 (순간적인 소리에 맞춰 더 빠르게)
+    글로벌 다이내믹스  Tonal 10 ms / 150 ms, Transient 1 ms / 60 ms
+    * Attack·Release는 게인 변화가 63 %에 이르는 시간입니다. 키 레벨 감지에 약 10 ms의 홀드가 있어
+      Release는 표시 값보다 그만큼 길게 느껴집니다.
+
+  다이내믹스는 Gain이 있는 타입(Low/High Shelf, Peak, Tilt)에서만 작동합니다. Notch·Bandpass에는 없습니다.
+  감지 신호는 EQ를 거치기 전의 신호입니다.
+
+
+■ Pan 패널 (스테레오 트랙)
+  MODE
+    Pan (L/R)     밴드 효과를 좌우로. L100이면 왼쪽에만, 가운데(C)면 양쪽 똑같이.
+                  L50이면 왼쪽은 전부, 오른쪽은 절반(dB 기준)만 걸림
+    Width (M/S)   같은 방식으로 Mid(가운데) ↔ Side(양옆). L 쪽 = Mid, R 쪽 = Side
+    Left / Right / Mid / Side   그 채널에만 적용. 반대쪽 채널은 이 밴드의 EQ·다이내믹스 영향을 전혀 받지 않음
+  PAN / WIDTH     Transient | Tonal 값 (Pan·Width 모드에서만)
+
+  * "효과를 패닝"의 뜻: 소리 자체를 좌우로 옮기는 게 아니라, 그 밴드가 올리고 깎는 양을 채널마다 다르게
+    거는 것입니다. Gain이 있는 타입은 게인(dB)이 그 비율로 줄고, Notch·Bandpass·HP·LP는 그 비율만큼 섞입니다.
+
+  채널에 할당한 밴드의 곡선은 색이 다릅니다: Left 노랑, Right 분홍, Mid 주황, Side 보라
+  (실선 = Transient, 점선 = Tonal이 다를 때). 할당한 밴드가 있으면 그래프 왼쪽 아래에
+  Main / Mid / Side / Left / Right / View All 버튼이 나오고, 고른 그룹만 진하게 보입니다(소리는 그대로).
+
+
+■ SPLIT (분리 조절)
+  분리는 소리를 바꾸지 않습니다. 어느 부분을 Transient로, 어느 부분을 Tonal로 볼지만 정합니다.
+  Solo T / Solo Tn으로 한쪽만 들으면서 맞추면 쉽습니다.
+
+  Source                  소스 종류별 튜닝 16가지 (Full Mix, Drums, Kick, Snare, Electronic Beat, Bass,
+                          Acoustic Guitar, Distorted Guitar, Piano, Vocal, Strings, Synth Lead, Synth Pad,
+                          Horn, Horn Section, Woodwinds). 들어오는 소리와 맞는 것을 고르기
+  Lock                    프리셋을 바꿔도 Source는 그대로 두기
+  Transient Separation    0 ~ 100 %. 올릴수록 Transient로 분류되는 부분이 줄고 경계가 또렷해짐
+  Transient Decay         0 ~ 100 %. Transient 구간이 닫히는 것을 늦춤 → Transient가 길어지고
+                          Tonal이 천천히 올라옴
+  Smoothing               0 ~ 50 ms. 판단 속도를 늦춰 튀는 소리·거친 전환을 다듬음
+
+
+■ 오른쪽 (Master)
+  미터          Transient / Tonal. 옅은 막대 = 피크, 진한 막대 = RMS, 가로선 = 최고 피크.
+                맨 위 칸이 빨개지면 0 dBFS를 넘은 것 — 클릭하면 지워짐
+  Solo T / Solo Tn   EQ와 마스터를 거친 Transient 또는 Tonal만 듣기
+  OUTPUT        Transient | Tonal 출력 게인 (−30 ~ +30 dB)
+  RNG           글로벌 다이내믹스 Range (−30 ~ +30 dB, "-" = 꺼짐)
+    [G]         글로벌 다이내믹스를 Transient / Both / Tonal 중 어디에 걸지, 또는 Off
+    [«]         상세 창: ROUTING(Pre = 밴드 앞 / Post = 밴드 뒤), KEY(Split / All / External),
+                THRESH, KNEE(0 ~ 30 dB, 0 = 바로 꺾임), RATIO, ATTACK, RELEASE
+    켜면 미터 바깥쪽에 호박색 막대(지금 걸리는 게인)와 가로선(Range 한도)이 나옴
+  PAN / M/S     버튼을 눌러 전환. PAN = 스트림 전체의 좌우 밸런스, M/S = 스트림 전체의 스테레오 폭
+                (L100 = 왼쪽 / Mid만, R100 = 오른쪽 / Side만)
+  SCALE         EQ 곡선(게인과 Range) 배율. 100 % = 그대로, 0 % = 평탄, 200 % = 두 배
+  Ø Phase       출력 위상 반전
+  BYPASS
+    Plug-in     전체 바이패스. 레이턴시만큼 늦춘 원음이 나가므로 켜고 꺼도 타이밍이 밀리지 않음
+    EQ          밴드만 끔. 마스터(출력, 글로벌 다이내믹스, 팬)는 유지
+    Tracking Bypass   아래 "레이턴시" 참고
+
+
+■ Analyzer (스펙트럼 분석기)
+  [Analyzer] 켜기·끄기, 옆의 [▾]에서:
+  Source       All(합친 신호) / Split(Transient와 Tonal을 따로) / Transient / Tonal
+  Routing      Pre(EQ 전) / Post(EQ 후) / Pre + Post(Source가 All일 때만)
+  Resolution   Best for Time ↔ Best for Frequency (오른쪽일수록 주파수는 세밀, 반응은 느림)
+  Decay        Very Fast / Fast / Medium / Slow
+  Freeze       피크를 계속 유지
+  오른쪽 눈금(−12 … −84)이 분석기의 dBFS, 왼쪽 눈금이 EQ의 dB입니다.
+
+  분리를 눈으로 확인하려면: Solo T + EQ Bypass + Analyzer Source All, Routing Pre + Post, Decay Very Fast.
+
+
+■ Masking (다른 트랙과 서로 가리는 대역 보기)
+  1. 비교할 두 트랙 모두에 Futaba를 꽂습니다 (상대 트랙은 꽂기만 하면 됩니다. 창을 열 필요 없음).
+  2. 보고 싶은 트랙의 Futaba에서 [Masking]을 켜면 그래프 위에 설정 줄이 내려옵니다.
+  3. Reference에서 상대 트랙을 고릅니다.
+     - 목록의 이름은 DAW가 알려준 트랙 이름입니다. DAW가 이름을 주지 않으면 "Futaba 1" 같은 이름이
+       붙는데, 오른쪽 "이 트랙 이름" 칸을 클릭해 바꿀 수 있습니다.
+     - "Sidechain 입력"을 고르면 상대 트랙에 꽂지 않고, 이 플러그인의 사이드체인으로 보낸 신호와 비교합니다.
+  4. 두 트랙을 함께 재생합니다.
+
+  Analysis Type
+    Realtime     지금 이 순간 가려지는 대역이 붉은 세로 띠로 나타남
+    Histogram    최근 몇 초의 평균. 그래프 위에서 아래로 자라는 붉은 영역.
+                 윤곽선 = EQ 전, 채워진 부분 = EQ 후 → 채워진 부분이 윤곽선보다 줄었으면 내 EQ가
+                 마스킹을 줄인 것
+    Both         둘 다
+  Sensitivity    1 ~ 100 %. 낮추면 심하게 가려지는 곳만, 높이면 약한 마스킹까지
+  Reference      상대 트랙. 그 트랙의 스펙트럼이 붉은 선으로 그려짐
+  방향 버튼      "이 트랙 → Reference" = 이 트랙이 상대를 가리는 곳
+                 "Reference → 이 트랙" = 상대가 이 트랙을 가리는 곳
+
+  표시 기준: 단순히 같은 주파수에 소리가 겹친다고 표시하지 않습니다. 가리는 쪽 소리가 만드는 청각 마스킹
+  임계값(임계 대역, 주파수 방향 퍼짐, 조용한 곳의 가청 한계)을 계산해, 가려지는 쪽의 레벨이 그 임계값에
+  묻히거나 가까운 대역만 표시합니다. 가려지는 쪽에 의미 있는 소리가 없는 대역은 표시하지 않습니다.
+
+  주의: 플러그인은 DAW의 페이더·팬 뒤 레벨을 볼 수 없습니다(플러그인을 거친 직후의 레벨로 계산).
+  EQ를 정하는 참고용으로 쓰세요. 상대 트랙이 재생되지 않으면 아무것도 표시되지 않습니다.
+
+
+■ 위쪽 줄
+  프리셋 상자    Factory(기본) / User(내가 저장한 것). < > 로 이전·다음
+  Save           저장 / 다른 이름으로 저장 / 파일로 저장 / 파일에서 불러오기 / 가져오기(Import)
+                 사용자 프리셋 위치: ~/Documents/Futaba/Presets
+  Undo / Redo    되돌리기 / 다시 실행
+  A / B / Copy   두 설정을 번갈아 비교. Copy는 지금 설정을 반대쪽에 복사
+  Zoom           그래프 dB 범위를 지금 곡선에 맞춤. [▾]에서 ±6 / ±12 / ±18 / ±30 dB
+  톱니           테마(Sakura / Dark), 화면 배율(75 ~ 200 %). 이 컴퓨터에 기억되고 열려 있는 모든 창에 바로 적용
+
+  프리셋은 Bypass, Masking, Analyzer, Solo 설정을 바꾸지 않습니다.
+
+
+■ 레이턴시와 Tracking Bypass
+  분리를 위해 소리를 미리 조금 모아야 해서 레이턴시가 있습니다.
+    44.1 / 48 kHz      3584 샘플 (48 kHz에서 약 75 ms)
+    88.2 / 96 kHz      7168 샘플
+    176.4 / 192 kHz    14336 샘플
+  DAW가 자동으로 보정하므로 재생·믹싱에는 문제가 없지만, 녹음하면서 모니터링할 때는 늦게 들립니다.
+
+  Tracking Bypass: 누르면 이 프로젝트에 꽂힌 모든 Futaba가 한 번에 바이패스되고 레이턴시가 0이 됩니다.
+  녹음·오버더빙할 때 켜고, 끝나면 다시 눌러 전부 되돌립니다. (프로젝트에 저장되지 않습니다.
+  DAW에 따라 재생을 한 번 멈췄다 시작해야 바뀐 레이턴시가 반영됩니다.)
+
+
+■ 알아둘 점
+  - 모노 트랙에서는 Pan 관련 기능이 꺼집니다.
+  - 아주 낮은 음(약 60 Hz 아래)이나 서로 아주 가까운 저음들은 분석 창(약 43 ms)으로 완전히 가려내지 못해
+    일부가 Transient 쪽으로 갈 수 있습니다. 그래도 합치면 원음과 같습니다.
+  - 내부 처리는 64-bit(double)입니다.
+  - 단축키: Windows의 Ctrl = Cmd, Alt = Option.

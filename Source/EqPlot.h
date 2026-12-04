@@ -1,0 +1,157 @@
+#pragma once
+
+#include <juce_dsp/juce_dsp.h>
+
+#include "BandRefs.h"
+#include "EqBand.h"
+
+namespace fx
+{
+
+/** The display: analyzer, EQ curves and handles, masking detection. */
+class EqPlot : public juce::Component
+{
+public:
+    explicit EqPlot (FxAudioProcessor&);
+
+    void tick (bool freshAudio, float dtSeconds);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    juce::String getHint() const;
+    void themeChanged();
+    void fitZoom();                                   // smallest range that shows every handle
+
+    enum Part { PartNone = 0, PartBoth, PartT, PartN, PartTabT, PartTabN, PartRangeT, PartRangeN, PartArea };
+
+    // geometry (also used by the UI test)
+    float xForFreq (float hz) const;
+    float freqForX (float x) const;
+    float yForGain (float db) const;
+    float gainForY (float y) const;
+    float rangeDb() const;
+    juce::Rectangle<float> getGraphArea() const { return graph; }
+    juce::Point<float> handlePos (int band, int stream) const;
+    juce::Point<float> tabPos (int band, int stream) const;
+    juce::Point<float> rangeHandlePos (int band, int stream) const;
+    bool isSplit (int band) const { return refs[band].isSplit(); }
+    Part hitTest (juce::Point<float>, int& band) const;
+
+    juce::PopupMenu createBandMenu (int band) const;
+    void bandMenuChosen (int band, int result);
+    juce::PopupMenu createReferenceMenu() const;
+    void referenceMenuChosen (int result);
+
+    // UI test
+    float testMaskRealtime (int post, int band) const { return maskRt[post][band]; }
+    float testMaskHistogram (int post, int band) const { return maskHist[post][band]; }
+    float testTrace (int ring, float hz) const;
+    float testCurveDb (int stream, float hz) const;
+    juce::Component& getMaskStrip() { return maskStrip; }
+    juce::Component& getGroupBar() { return groupBar; }
+    ChoiceButton& getMaskTypeButton() { return maskType; }
+    ValueField& getMaskSensField() { return maskSens; }
+    juce::Button& getMaskDirButton() { return maskDir; }
+    juce::Button& getMaskRefButton() { return maskRef; }
+    juce::Button& getGroupButton (int i) { return groupButtons[i]; }
+
+private:
+    struct Drag
+    {
+        Part part = PartNone;
+        int band = -1;
+        juce::Point<float> start;
+        float f0[2] {}, g0[2] {}, q0[2] {}, r0[2] {};
+        bool soloing = false, moved = false;
+    };
+    struct BandCurve
+    {
+        std::vector<float> db;
+        int type = -1, slope = -1;
+        float f = 0, g = 0, q = 0;
+        double sr = 0;
+    };
+
+    void layoutChildren();
+    void updateCurves();
+    const std::vector<float>& bandCurve (BandCurve& cache, int type, int slope, float f, float g, float q);
+    void rebuildAxis();
+    void updateAnalyzer (bool fresh, float dt);
+    void updateMasking (bool fresh, float dt);
+    void drawGrid (juce::Graphics&);
+    void drawAnalyzer (juce::Graphics&);
+    void drawMasking (juce::Graphics&);
+    void drawCurves (juce::Graphics&);
+    void drawHandles (juce::Graphics&);
+    void strokeCurve (juce::Graphics&, const std::vector<float>& db, juce::Colour, float thickness, const std::vector<float>* onlyWhereDiffers,
+                      bool wantSame, bool dashed = false);
+    void beginDrag (Part, int band, juce::Point<float> at, const juce::ModifierKeys&);
+    void endDrag();
+    void gesture (int band, bool begin);
+    void setBandOn (int band, bool on);
+    int groupOf (int band) const;
+    bool anyAssigned() const;
+    juce::String refName() const;
+    float scaleFor (int s) const;
+    float analyzerY (float dbfs) const;
+
+    FxAudioProcessor& proc;
+    BandRefs refs[kNumBands];
+    juce::RangedAudioParameter* pScale[2] {};
+    juce::RangedAudioParameter* pMaskOn = nullptr;
+    juce::RangedAudioParameter* pMaskType = nullptr;
+    juce::RangedAudioParameter* pMaskSens = nullptr;
+    juce::RangedAudioParameter* pMaskDir = nullptr;
+    juce::RangedAudioParameter* pMaskRef = nullptr;
+    juce::RangedAudioParameter* pAn[6] {};
+
+    juce::Rectangle<float> graph;
+    int nPts = 0;
+    std::vector<float> ptFreq;
+    std::vector<double> sinSq;
+    double axisSr = 0.0;
+
+    BandCurve cache[kNumBands][2], dynCache[kNumBands][2];
+    std::vector<float> total[5][2], dynTotal[2];      // groups: Main, Mid, Side, Left, Right
+    bool groupUsed[5] {}, dynShown = false;
+
+    // analyzer
+    std::unique_ptr<juce::dsp::FFT> fft;
+    int fftOrder = 0;
+    std::vector<float> fftWindow, fftWork;
+    std::vector<float> trace[kNumRings];
+    bool traceOn[kNumRings] {};
+
+    // masking
+    float maskRt[2][kMaskBands] {}, maskHist[2][kMaskBands] {}, refDb[kMaskBands] {};
+    bool maskValid = false;
+    juce::uint32 lastOwnFrames = 0, lastRefFrames = 0;
+    double lastOwnMs = 0.0, lastRefMs = 0.0;
+
+    // interaction
+    Drag drag;
+    int hoverBand = -1;
+    int lastGroup[kNumBands] { -1, -1, -1, -1, -1, -1, -1, -1 };
+    Part hoverPart = PartNone;
+    juce::Point<float> lastMouse;
+
+    // masking controls (shown above the graph while masking detection is on)
+    juce::Component maskStrip, groupBar;
+    TextLabel maskTitle, sensLabel, refLabel, nameLabel;
+    ChoiceButton maskType;
+    ValueField maskSens;
+    juce::TextButton maskRef, maskDir;
+    juce::Label nameEdit;
+    juce::TextButton groupButtons[6];
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EqPlot)
+};
+
+} // namespace fx

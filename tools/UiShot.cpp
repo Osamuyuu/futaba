@@ -1,0 +1,964 @@
+// Renders the real editor (same sources as the plug-in) to PNG while feeding audio to two instances, and runs
+// interaction tests on it, so the GUI can be checked without a DAW.
+// usage: UiShot out_prefix
+// Settings and presets go to a temporary folder; the user's real files are never touched.
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <cmath>
+#include <iostream>
+
+#include "../Source/PluginEditor.h"
+#include "../Source/PluginProcessor.h"
+
+using namespace juce;
+using namespace fx;
+
+static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+static void savePng (Component& c, const File& f)
+{
+    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+    f.deleteFile();
+    FileOutputStream os (f);
+    PNGImageFormat png;
+    png.writeImageToStream (img, os);
+    say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
+}
+
+// Track A: a drum loop like signal (kick thumps, noise hits) over a held bass note.
+static AudioBuffer<float> makeDrums (double sr, double seconds)
+{
+    const int n = (int) (sr * seconds);
+    AudioBuffer<float> b (2, n);
+    Random rng (7);
+    double ph = 0.0, kph = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        const double beat = std::fmod (t, 0.5);
+        const double kf = 50.0 + 90.0 * std::exp (-beat / 0.03);
+        kph += 2.0 * MathConstants<double>::pi * kf / sr;
+        const double kick = 0.6 * std::sin (kph) * std::exp (-beat / 0.12);
+        const double hb = std::fmod (t + 0.25, 0.5);
+        const double snare = 0.35 * (rng.nextDouble() * 2.0 - 1.0) * std::exp (-hb / 0.05);
+        const double hat = 0.08 * (rng.nextDouble() * 2.0 - 1.0) * std::exp (-std::fmod (t, 0.125) / 0.012);
+        ph += 2.0 * MathConstants<double>::pi * 110.0 / sr;
+        const double bass = 0.18 * (std::sin (ph) + 0.4 * std::sin (2.0 * ph) + 0.2 * std::sin (3.0 * ph));
+        b.setSample (0, i, (float) (kick + snare + hat + bass));
+        b.setSample (1, i, (float) (kick + snare * 0.8 + hat * 1.2 + bass));
+    }
+    return b;
+}
+
+// Track B: a held chord with slow vibrato (a pad / vocal like, tonal signal) centred in the low mids.
+static AudioBuffer<float> makePad (double sr, double seconds)
+{
+    const int n = (int) (sr * seconds);
+    AudioBuffer<float> b (2, n);
+    const double notes[] = { 196.0, 246.9, 293.7, 392.0 };
+    double ph[4] {};
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        double v = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            ph[k] += 2.0 * MathConstants<double>::pi * notes[k] * (1.0 + 0.004 * std::sin (2.0 * MathConstants<double>::pi * 5.0 * t + k)) / sr;
+            for (int h = 1; h <= 10; ++h)
+                v += std::sin (h * ph[k]) / (h * 1.3);
+        }
+        const float s = (float) (0.07 * v);
+        b.setSample (0, i, s);
+        b.setSample (1, i, s * 0.92f);
+    }
+    return b;
+}
+
+int main (int argc, char* argv[])
+{
+    ScopedJuceInitialiser_GUI init;
+    if (argc < 2) { say ("usage: UiShot out_prefix"); return 1; }
+    const String prefix (argv[1]);
+
+    say ("real settings file (not touched): " + ThemeManager::getSettingsFile().getFullPathName());
+    say ("real preset folder (not touched): " + PresetManager::getUserDirectory().getFullPathName());
+    const File testRoot = File::getSpecialLocation (File::tempDirectory)
+                              .getChildFile ("UiShot_" + String::toHexString (Random::getSystemRandom().nextInt64()));
+    testRoot.createDirectory();
+    ThemeManager::setSettingsFileForTesting (testRoot.getChildFile ("test.settings"));
+    PresetManager::setUserDirectoryForTesting (testRoot.getChildFile ("Presets"));
+
+    const double sr = 48000.0;
+    const int block = 512;
+    auto sigA = makeDrums (sr, 8.0), sigB = makePad (sr, 8.0);
+    const int len = sigA.getNumSamples();
+
+    auto procA = std::make_unique<FxAudioProcessor>();
+    auto procB = std::make_unique<FxAudioProcessor>();
+    for (auto* p : { procA.get(), procB.get() })
+    {
+        p->setPlayConfigDetails (2, 2, sr, block);
+        p->prepareToPlay (sr, block);
+    }
+    say ("latency: " + String (procA->getLatencySamples()) + " samples; instances: \"" + procA->getDisplayName() + "\", \"" + procB->getDisplayName() + "\"");
+
+    std::unique_ptr<AudioProcessorEditor> edOwner (procA->createEditor());
+    auto* ed = dynamic_cast<FxAudioProcessorEditor*> (edOwner.get());
+    auto& view = ed->getView();
+    auto& plot = view.plot;
+
+    int audioPos = 0;
+    auto runAudio = [&] (double seconds, FxAudioProcessor* second = nullptr, float gainA = 1.0f)
+    {
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer midi;
+        const int total = (int) (seconds * sr);
+        for (int done = 0; done < total; done += block)
+        {
+            if (audioPos + block > len) audioPos = 0;
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, audioPos, block);
+            buf.applyGain (gainA);
+            procA->processBlock (buf, midi);
+            if (second != nullptr)
+            {
+                for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigB, c, audioPos, block);
+                second->processBlock (buf, midi);
+            }
+            audioPos += block;
+            MessageManager::getInstance()->runDispatchLoopUntil (block * 1000 / (int) sr);
+        }
+    };
+    auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (60); view.runTimerNow(); };
+    auto param = [&] (const String& id) { return procA->apvts.getParameter (id); };
+    auto setP = [&] (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    auto get = [&] (const String& id) { auto* p = param (id); return p->convertFrom0to1 (p->getValue()); };
+    auto bp = [] (int b, const char* w) { return pid::band (b, w); };
+
+    int fails = 0;
+    auto check = [&] (const String& what, float got, float want, float tol)
+    {
+        const bool ok = std::abs (got - want) <= tol;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + String (got, 3) + ", want " + String (want, 3));
+    };
+    auto check1 = [&] (const String& what, bool ok) { check (what, ok ? 1.0f : 0.0f, 1.0f, 0.0f); };
+    auto sameColour = [] (Colour a, Colour b)
+    {
+        return std::abs ((int) a.getRed() - (int) b.getRed()) <= 1 && std::abs ((int) a.getGreen() - (int) b.getGreen()) <= 1
+            && std::abs ((int) a.getBlue() - (int) b.getBlue()) <= 1;
+    };
+
+    auto src = Desktop::getInstance().getMainMouseSource();
+    auto mk = [&] (Component& c, Point<float> pos, Point<float> down, int clicks, bool dragged, ModifierKeys mods)
+    {
+        return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
+                           MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
+                           &c, &c, Time::getCurrentTime(), down, Time::getCurrentTime(), clicks, dragged);
+    };
+    const ModifierKeys left (ModifierKeys::leftButtonModifier);
+    auto withMods = [] (int extra) { return ModifierKeys (ModifierKeys::leftButtonModifier | extra); };
+    auto dragOn = [&] (Component& c, Point<float> a, Point<float> b, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier),
+                       std::function<void()> during = nullptr)
+    {
+        procA->undoManager.beginNewTransaction();
+        c.mouseDown (mk (c, a, a, 1, false, mods));
+        for (int s = 1; s <= 8; ++s)
+            c.mouseDrag (mk (c, a + (b - a) * ((float) s / 8.0f), a, 1, true, mods));
+        if (during) during();
+        c.mouseUp (mk (c, b, a, 1, true, mods));
+        settle();
+    };
+    auto clickOn = [&] (Component& c, Point<float> a, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier))
+    {
+        procA->undoManager.beginNewTransaction();
+        c.mouseDown (mk (c, a, a, 1, false, mods));
+        c.mouseUp (mk (c, a, a, 1, false, mods));
+        settle();
+    };
+    auto press = [&] (Button& b) { b.triggerClick(); settle(); };
+    auto at = [&] (float hz, float db) { return Point<float> (plot.xForFreq (hz), plot.yForGain (db)); };
+
+    // ================================================================ 1) first open
+    runAudio (1.0);
+    settle();
+    savePng (*ed, File (prefix + "_first_open.png"));
+    say ("interaction tests (editor " + String (ed->getWidth()) + "x" + String (ed->getHeight()) + ", graph " + plot.getGraphArea().toString() + "):");
+    {
+        int on = 0;
+        for (int b = 0; b < kNumBands; ++b)
+            on += get (bp (b, "on")) > 0.5f ? 1 : 0;
+        check ("first open: bands switched on", (float) on, 0.0f, 0.0f);
+        const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        check1 ("first open: Sakura theme drawn", currentTheme() == ThemeId::Sakura && sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Sakura).bar));
+        check1 ("first open: preset reads None", view.presetBox.getText() == "None");
+        check1 ("hint bar: default text", view.hintLabel.getText().isNotEmpty());
+        check1 ("hint bar: a control's text", view.hintFor (&view.sepField).contains ("Transient Separation"));
+        check1 ("latency shown", view.latencyLabel.getText().contains ("3584"));
+    }
+
+    // ================================================================ 2) plot: create, move, split, join
+    clickOn (plot, at (1000.0f, 6.0f));
+    check ("click on an empty spot: band 1 on", get (bp (1, "on")), 1.0f, 0.0f);
+    check ("  at the clicked frequency", get (bp (1, "freq")), 1000.0f, 15.0f);
+    check ("  Transient gain = clicked level", get (bp (1, "gT")), 6.0f, 0.15f);
+    check ("  Tonal gain = clicked level", get (bp (1, "gN")), 6.0f, 0.15f);
+    setP (bp (1, "type"), (float) Peak);
+    settle();
+    check1 ("  one Both handle (not split)", ! plot.isSplit (1));
+
+    dragOn (plot, plot.handlePos (1, kT), at (2000.0f, -4.0f));
+    check ("drag the Both handle: frequency", get (bp (1, "freq")), 2000.0f, 30.0f);
+    check ("  Transient gain", get (bp (1, "gT")), -4.0f, 0.15f);
+    check ("  Tonal gain", get (bp (1, "gN")), -4.0f, 0.15f);
+
+    {
+        const auto tab = plot.tabPos (1, kT);
+        const float gnBefore = get (bp (1, "gN")), gtBefore = get (bp (1, "gT"));
+        dragOn (plot, tab, tab + Point<float> (0.0f, plot.yForGain (6.0f) - plot.yForGain (0.0f)));
+        check ("drag the green tab up 6 dB: Transient gain", get (bp (1, "gT")) - gtBefore, 6.0f, 0.1f);
+        check ("  Tonal gain stays", get (bp (1, "gN")), gnBefore, 0.001f);
+        check1 ("  the handle is split in two", plot.isSplit (1));
+        int hb = -1;
+        check1 ("  the Transient handle is where the mouse is", plot.hitTest (plot.handlePos (1, kT), hb) == EqPlot::PartT && hb == 1);
+        check1 ("  the Tonal handle too", plot.hitTest (plot.handlePos (1, kN), hb) == EqPlot::PartN && hb == 1);
+    }
+    {
+        // somewhere inside the band's shaded area, away from the handles: both move, offset kept
+        const Point<float> a (plot.xForFreq (2000.0f) + 40.0f, plot.yForGain (-0.8f));
+        int hb = -1;
+        const auto part = plot.hitTest (a, hb);
+        check1 ("the band's shaded area is found", part == EqPlot::PartArea && hb == 1);
+        dragOn (plot, a, a + Point<float> (0.0f, plot.yForGain (3.0f) - plot.yForGain (0.0f)));
+        check ("drag the area up 3 dB: Transient gain", get (bp (1, "gT")), 5.0f, 0.25f);
+        check ("  Tonal gain (offset 6 dB kept)", get (bp (1, "gN")), -1.0f, 0.25f);
+    }
+    {
+        const auto hN = plot.handlePos (1, kN);
+        dragOn (plot, hN, hN + Point<float> (0.0f, plot.yForGain (-5.0f) - plot.yForGain (0.0f)));
+        check ("drag the Tonal handle down 5 dB: Tonal gain", get (bp (1, "gN")), -6.0f, 0.25f);
+        check ("  Transient gain stays", get (bp (1, "gT")), 5.0f, 0.25f);
+    }
+    {
+        const float q0 = get (bp (1, "qT"));
+        const auto h = plot.handlePos (1, kT);
+        dragOn (plot, h, h + Point<float> (0.0f, -50.0f), withMods (ModifierKeys::shiftModifier));
+        check ("Shift-drag up 50 px on the Transient handle: its Q doubles", get (bp (1, "qT")) / q0, 2.0f, 0.05f);
+        check ("  gain untouched", get (bp (1, "gT")), 5.0f, 0.25f);
+        check ("  Tonal Q untouched", get (bp (1, "qN")), 1.0f, 0.01f);
+        MouseWheelDetails wheel;
+        wheel.deltaX = 0.0f; wheel.deltaY = 0.1f; wheel.isReversed = false; wheel.isSmooth = false; wheel.isInertial = false;
+        const float qn0 = get (bp (1, "qN"));
+        plot.mouseWheelMove (mk (plot, plot.handlePos (1, kN), plot.handlePos (1, kN), 0, false, ModifierKeys()), wheel);
+        settle();
+        check ("wheel up on the Tonal handle: Q x 1.15", get (bp (1, "qN")) / qn0, 1.15f, 0.01f);
+    }
+    {
+        const float g0 = get (bp (1, "gT"));
+        const auto h = plot.handlePos (1, kT);
+        dragOn (plot, h, h + Point<float> (0.0f, plot.yForGain (-5.0f) - plot.yForGain (0.0f)), withMods (ModifierKeys::commandModifier));
+        check ("Ctrl-drag 5 dB worth of pixels: moves 1 dB", get (bp (1, "gT")) - g0, -1.0f, 0.1f);
+    }
+    {
+        int soloDuring = -2;
+        const auto h = plot.handlePos (1, kT);
+        dragOn (plot, h, h + Point<float> (3.0f, 0.0f), withMods (ModifierKeys::commandModifier | ModifierKeys::altModifier),
+                [&] { soloDuring = procA->soloBand.load(); });
+        check ("Ctrl+Alt-drag: band soloed while the mouse is down", (float) soloDuring, 1.0f, 0.0f);
+        check ("  solo released afterwards", (float) procA->soloBand.load(), -1.0f, 0.0f);
+    }
+    savePng (*ed, File (prefix + "_split_band.png"));
+    {
+        const auto h = plot.handlePos (1, kT);
+        plot.mouseDoubleClick (mk (plot, h, h, 2, false, left));
+        settle();
+        check ("double-click the Transient handle: Tonal gain snaps to it", get (bp (1, "gN")), get (bp (1, "gT")), 0.001f);
+        check ("  Tonal Q too", get (bp (1, "qN")), get (bp (1, "qT")), 0.001f);
+        check1 ("  one handle again", ! plot.isSplit (1));
+    }
+    {
+        procA->undoManager.beginNewTransaction();
+        const float before = get (bp (1, "gT"));
+        dragOn (plot, plot.handlePos (1, kT), plot.handlePos (1, kT) + Point<float> (0.0f, 30.0f));
+        check1 ("drag changed the gain", std::abs (get (bp (1, "gT")) - before) > 0.5f);
+        procA->undoManager.undo();
+        settle();
+        check ("Undo puts it back", get (bp (1, "gT")), before, 0.01f);
+        procA->undoManager.redo();
+        settle();
+        check1 ("Redo applies it again", std::abs (get (bp (1, "gT")) - before) > 0.5f);
+    }
+
+    // right-click menu
+    {
+        auto menu = plot.createBandMenu (1);
+        StringArray items;
+        for (PopupMenu::MenuItemIterator it (menu, true); it.next();)
+            items.add (it.getItem().text);
+        check1 ("band menu: Enable Dynamics / Convert to Dynamic Gain / Type / Slope / Band Off",
+                items.contains ("Enable Dynamics") && items.contains ("Convert to Dynamic Gain") && items.contains ("Tilt Shelf")
+                    && items.contains ("48 dB/oct") && items.contains ("Band Off"));
+        plot.bandMenuChosen (1, 1);
+        settle();
+        check ("menu Enable Dynamics: dynamics on (Both)", get (bp (1, "dyn")), (float) TriBoth, 0.0f);
+        int hb = -1;
+        const auto rh = plot.rangeHandlePos (1, kT);
+        check1 ("  a Range handle appears", (plot.hitTest (rh, hb) == EqPlot::PartRangeT || plot.hitTest (rh, hb) == EqPlot::PartRangeN) && hb == 1);
+        const float r0 = get (bp (1, "rT"));
+        dragOn (plot, rh, rh + Point<float> (0.0f, plot.yForGain (-4.0f) - plot.yForGain (0.0f)));
+        check ("drag the Range handle down 4 dB: Transient range", get (bp (1, "rT")) - r0, -4.0f, 0.3f);
+        check ("  Tonal range moves with it (handles coincide)", get (bp (1, "rN")), get (bp (1, "rT")), 0.01f);
+        setP (bp (1, "gT"), 7.0f); setP (bp (1, "gN"), -3.0f);
+        plot.bandMenuChosen (1, 2);
+        settle();
+        check ("menu Convert to Dynamic Gain: Transient range = old gain", get (bp (1, "rT")), 7.0f, 0.01f);
+        check ("  Tonal range = old gain", get (bp (1, "rN")), -3.0f, 0.01f);
+        check ("  gains go to 0", std::abs (get (bp (1, "gT"))) + std::abs (get (bp (1, "gN"))), 0.0f, 0.001f);
+        plot.bandMenuChosen (1, 10 + HighShelf);
+        settle();
+        check ("menu Type: High Shelf", get (bp (1, "type")), (float) HighShelf, 0.0f);
+        plot.bandMenuChosen (1, 20 + 3);
+        check ("menu Slope: 36 dB/oct", get (bp (1, "slope")), 3.0f, 0.0f);
+        plot.bandMenuChosen (1, 41);
+        settle();
+        check ("menu Reset Band: off again", get (bp (1, "on")), 0.0f, 0.0f);
+        check ("  type back to its default", get (bp (1, "type")), (float) LowShelf, 0.0f);
+    }
+    {
+        clickOn (plot, at (500.0f, 3.0f));
+        check ("click again: band 1 back on", get (bp (1, "on")), 1.0f, 0.0f);
+        clickOn (plot, plot.handlePos (1, kT), withMods (ModifierKeys::altModifier));
+        check ("Alt-click on the handle: band off", get (bp (1, "on")), 0.0f, 0.0f);
+    }
+    {
+        // HP: separate cutoffs through the tabs
+        setP (bp (0, "on"), 1.0f); setP (bp (0, "freq"), 60.0f); setP (bp (0, "freq2"), 60.0f);
+        settle();
+        const auto tab = plot.tabPos (0, kT);
+        dragOn (plot, tab, tab + Point<float> (plot.xForFreq (240.0f) - plot.xForFreq (60.0f), 0.0f));
+        check ("HP: drag the green tab right: Transient cutoff", get (bp (0, "freq")), 240.0f, 6.0f);
+        check ("  Tonal cutoff stays", get (bp (0, "freq2")), 60.0f, 0.5f);
+        setP (bp (0, "on"), 0.0f);
+    }
+
+    // ================================================================ 3) band editor
+    auto& col2 = view.bands.getColumn (2);
+    {
+        press (col2.activeButton);
+        settle();
+        check ("band editor: Active button switches band 2 on", get (bp (2, "on")), 1.0f, 0.0f);
+        col2.freqField->commitText ("500");
+        check ("  typing 500 into Freq", get (bp (2, "freq")), 500.0f, 0.5f);
+        col2.freqField->commitText ("2.5k");
+        check ("  typing 2.5k into Freq", get (bp (2, "freq")), 2500.0f, 2.0f);
+        setP (bp (2, "gT"), 6.0f); setP (bp (2, "gN"), 2.0f);
+        col2.gain->beginLinked();
+        col2.gain->dragLinked (-3.0f / 60.0f);
+        col2.gain->endLinked();
+        check ("  Gain link grip -3 dB: Transient", get (bp (2, "gT")), 3.0f, 0.02f);
+        check ("  Gain link grip: Tonal (offset 4 dB kept)", get (bp (2, "gN")), -1.0f, 0.02f);
+        setP (bp (2, "qT"), 2.0f); setP (bp (2, "qN"), 0.5f);
+        col2.q.beginLinked();
+        col2.q.dragLinked (0.1f);
+        col2.q.endLinked();
+        check ("  Q link grip: ratio 4:1 kept", get (bp (2, "qT")) / get (bp (2, "qN")), 4.0f, 0.02f);
+        check1 ("  Q link grip: both rose", get (bp (2, "qT")) > 2.5f);
+        auto& tf = col2.gain->t;
+        tf.mouseDown (mk (tf, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, withMods (ModifierKeys::altModifier)));
+        check ("  Alt-click on a value: back to default", get (bp (2, "gT")), 0.0f, 0.001f);
+        const float before = get (bp (2, "gN"));
+        tf.mouseDown (mk (tf, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, left));
+        tf.mouseDrag (mk (tf, { 5.0f, -17.0f }, { 5.0f, 5.0f }, 1, true, left));
+        tf.mouseUp (mk (tf, { 5.0f, -17.0f }, { 5.0f, 5.0f }, 1, true, left));
+        check ("  dragging the Transient value 22 px: +6 dB", get (bp (2, "gT")), 6.0f, 0.05f);
+        check ("  the Tonal value stays", get (bp (2, "gN")), before, 0.001f);
+        tf.mouseDown (mk (tf, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, withMods (ModifierKeys::commandModifier)));
+        tf.mouseDrag (mk (tf, { 5.0f, -145.0f }, { 5.0f, 5.0f }, 1, true, withMods (ModifierKeys::commandModifier)));
+        tf.mouseUp (mk (tf, { 5.0f, -145.0f }, { 5.0f, 5.0f }, 1, true, withMods (ModifierKeys::commandModifier)));
+        check ("  Ctrl-dragging it 150 px: +6 dB (fine)", get (bp (2, "gT")), 12.0f, 0.05f);
+
+        check ("  dynamics off to begin with", get (bp (2, "dyn")), (float) TriOff, 0.0f);
+        auto& rf = col2.range->t;
+        rf.mouseDown (mk (rf, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, left));
+        rf.mouseDrag (mk (rf, { 5.0f, 27.0f }, { 5.0f, 5.0f }, 1, true, left));
+        rf.mouseUp (mk (rf, { 5.0f, 27.0f }, { 5.0f, 5.0f }, 1, true, left));
+        check ("  dragging Range off \"-\": range", get (bp (2, "rT")), -6.0f, 0.05f);
+        check ("  ... switches the dynamics on (Both)", get (bp (2, "dyn")), (float) TriBoth, 0.0f);
+        check1 ("  Range reads \"-\" at 0", col2.range->n.getShownText() == "-");
+        col2.dynMenuChosen (4);
+        check ("  Dyn menu: Tonal", get (bp (2, "dyn")), (float) TriTonal, 0.0f);
+        col2.typeButton->setIndex (Notch);
+        settle();
+        check1 ("  Type Notch: the Gain pair makes way for the Notch Source", col2.notchSource->isVisible() && ! col2.gain->isVisible());
+        col2.typeButton->setIndex (Peak);
+        col2.dynMenuChosen (3);
+        settle();
+        col2.soloMenuChosen (4);
+        check ("  Solo menu Tonal: band soloed", (float) procA->soloBand.load(), 2.0f, 0.0f);
+        check ("  ... on the Tonal stream", (float) procA->soloBandSrc.load(), (float) TriTonal, 0.0f);
+        col2.soloMenuChosen (1);
+        check ("  Solo Off", (float) procA->soloBand.load(), -1.0f, 0.0f);
+
+        const int h0 = view.bands.getHeight(), plotH0 = plot.getHeight();
+        press (col2.popoutButton);
+        settle();
+        check1 ("  popout: the editor grows, the plot gives way", view.bands.getHeight() > h0 + 100 && plot.getHeight() < plotH0 - 100);
+        check1 ("  popout: Thresh / Ratio / Attack / Release / Key / Width shown for band 2",
+                col2.thresh->isVisible() && col2.ratio->isVisible() && col2.attack->isVisible() && col2.release->isVisible()
+                    && col2.keyButton->isVisible() && col2.widthButton->isVisible());
+        check1 ("  ... and not for band 3", ! view.bands.getColumn (3).thresh->isVisible());
+        check1 ("  Attack reads Auto", col2.attack->t.getShownText() == "Auto");
+        col2.attack->t.commitText ("25 ms");
+        check ("  typing 25 ms into Attack", get (bp (2, "atT")), 25.0f, 0.1f);
+        col2.release->n.commitText ("1.5 s");
+        check ("  typing 1.5 s into Release", get (bp (2, "rlN")), 1500.0f, 2.0f);
+        col2.keyButton->setIndex (KeyExternal);
+        check ("  Key: External", get (bp (2, "key")), (float) KeyExternal, 0.0f);
+        col2.keyButton->setIndex (KeySplit);
+        setP (bp (2, "thT"), -45.0f); setP (bp (2, "thN"), -45.0f); setP (bp (2, "rN"), -9.0f); setP (bp (2, "gT"), 4.0f); setP (bp (2, "gN"), 4.0f);
+        setP (bp (2, "freq"), 110.0f); setP (bp (2, "qT"), 1.2f); setP (bp (2, "qN"), 1.2f);
+        setP (pid::gdOn, (float) TriBoth); setP (pid::gd ("r", kT), -8.0f); setP (pid::gd ("r", kN), -4.0f);
+        setP (pid::gd ("th", kT), -30.0f); setP (pid::gd ("th", kN), -30.0f);
+        view.master.onGdPopout();
+        runAudio (2.0);
+        settle();
+        check1 ("  dynamics at work: gain change reported for band 2", std::abs (procA->engine.bandDynDb[2][kN].load()) > 0.5f);
+        check1 ("  global dynamics popout shown", view.gdPanel.isVisible());
+        check1 ("  global dynamics at work", std::abs (procA->engine.gdGainDb[kT].load()) > 0.3f);
+        savePng (*ed, File (prefix + "_dynamics.png"));
+        view.master.onGdPopout();
+        press (view.bands.dynCloseButton);
+        settle();
+        check ("  Collapse Dynamics: editor back to its height", (float) view.bands.getHeight(), (float) h0, 0.0f);
+        setP (pid::gdOn, (float) TriOff); setP (pid::gd ("r", kT), 0.0f); setP (pid::gd ("r", kN), 0.0f);
+
+        press (view.bands.collapseButton);
+        settle();
+        check1 ("  collapse: only the header row stays", view.bands.getHeight() < 40 && ! col2.q.isVisible());
+        press (view.bands.collapseButton);
+        settle();
+        check ("  expand: back", (float) view.bands.getHeight(), (float) h0, 0.0f);
+    }
+
+    // ================================================================ 4) pan panel, channel assignment, curve groups
+    {
+        press (view.bands.panButton);
+        settle();
+        check1 ("Pan panel: mode and pan shown, EQ rows hidden", col2.panMode.isVisible() && col2.pan.isVisible() && ! col2.q.isVisible());
+        check1 ("  no curve group selector while nothing is assigned", ! plot.getGroupBar().isVisible());
+        col2.panMode.setIndex (AssignSide);
+        settle();
+        check1 ("  band 2 -> Side: curve group selector appears", plot.getGroupBar().isVisible());
+        check ("  ... focused on Side", (float) procA->uiCurveGroup, 2.0f, 0.0f);
+        check1 ("  Pan values not editable for an assigned band", ! col2.pan.isEnabled());
+        setP (bp (4, "on"), 1.0f); setP (bp (4, "freq"), 3000.0f); setP (bp (4, "gT"), 5.0f); setP (bp (4, "gN"), -2.0f);
+        setP (bp (5, "on"), 1.0f); setP (bp (5, "freq"), 9000.0f); setP (bp (5, "gT"), 4.0f); setP (bp (5, "gN"), 4.0f);
+        view.bands.getColumn (5).panMode.setIndex (AssignLeft);
+        setP (bp (4, "pT"), -40.0f);
+        settle();
+        press (plot.getGroupButton (5));
+        settle();
+        check ("  View All", (float) procA->uiCurveGroup, 5.0f, 0.0f);
+        runAudio (1.0);
+        settle();
+        savePng (*ed, File (prefix + "_pan.png"));
+        press (plot.getGroupButton (0));
+        settle();
+        check ("  Main", (float) procA->uiCurveGroup, 0.0f, 0.0f);
+        col2.panMode.setIndex (PanLR);
+        view.bands.getColumn (5).panMode.setIndex (PanLR);
+        settle();
+        check1 ("  nothing assigned: selector gone", ! plot.getGroupBar().isVisible());
+        press (view.bands.eqButton);
+        settle();
+        check1 ("EQ panel back", col2.q.isVisible() && ! col2.panMode.isVisible());
+        press (view.bands.resetButton);
+        settle();
+        int on = 0;
+        for (int b = 0; b < kNumBands; ++b)
+            on += get (bp (b, "on")) > 0.5f ? 1 : 0;
+        check ("Reset All: bands on", (float) on, 0.0f, 0.0f);
+        check ("  band 4 gain back to 0", get (bp (4, "gT")), 0.0f, 0.0f);
+    }
+
+    // ================================================================ 5) curves follow the EQ, analyzer
+    {
+        setP (bp (3, "on"), 1.0f); setP (bp (3, "freq"), 1000.0f); setP (bp (3, "gT"), 9.0f); setP (bp (3, "gN"), -6.0f);
+        settle();
+        check ("curve: Transient at 1 kHz", plot.testCurveDb (kT, 1000.0f), 9.0f, 0.15f);
+        check ("curve: Tonal at 1 kHz", plot.testCurveDb (kN, 1000.0f), -6.0f, 0.15f);
+        setP (pid::sclT, 50.0f);
+        settle();
+        check ("curve: Transient with Scale 50 %", plot.testCurveDb (kT, 1000.0f), 4.5f, 0.15f);
+        setP (pid::sclT, 100.0f);
+        setP (bp (3, "on"), 0.0f); setP (bp (3, "gT"), 0.0f); setP (bp (3, "gN"), 0.0f);
+
+        view.analyzerMenuChosen (100);       // Source All
+        view.analyzerMenuChosen (112);       // Pre + Post
+        runAudio (1.5);
+        settle();
+        check1 ("analyzer All, Pre + Post: both traces show the bass note", plot.testTrace (RingPreAll, 110.0f) > -40.0f && plot.testTrace (RingPostAll, 110.0f) > -40.0f);
+        view.analyzerMenuChosen (101);       // Split
+        check ("  choosing Split takes Pre + Post back to Post", get (pid::anRoute), 1.0f, 0.0f);
+        runAudio (1.5);
+        settle();
+        const float tn = plot.testTrace (RingPostN, 110.0f), tt = plot.testTrace (RingPostT, 110.0f);
+        check1 ("analyzer Split: the held bass note sits in Tonal, well above Transient", tn > -40.0f && tn - tt > 12.0f);
+        press (view.analyzerButton);
+        runAudio (0.3);
+        settle();
+        check1 ("analyzer off: nothing drawn", plot.testTrace (RingPostN, 110.0f) < -150.0f);
+        press (view.analyzerButton);
+        view.analyzerMenuChosen (140);
+        check ("analyzer Freeze", get (pid::anFreeze), 1.0f, 0.0f);
+        view.analyzerMenuChosen (140);
+        view.zoomMenuChosen (10);
+        check ("zoom list: +-6 dB", plot.rangeDb(), 6.0f, 0.0f);
+        setP (bp (3, "on"), 1.0f); setP (bp (3, "gT"), 14.0f);
+        press (view.zoomButton);
+        check ("zoom fit with a +14 dB band: +-18 dB", plot.rangeDb(), 18.0f, 0.0f);
+        setP (bp (3, "on"), 0.0f); setP (bp (3, "gT"), 0.0f);
+    }
+
+    // ================================================================ 6) masking detection against instance B
+    {
+        // this track: drums with a boost in the low mids, so it covers the pad on the other track there
+        procA->presets.load (0);
+        setP (bp (2, "on"), 1.0f); setP (bp (2, "freq"), 300.0f); setP (bp (2, "gT"), 0.0f); setP (bp (2, "gN"), 0.0f);
+        const int plotH = plot.getGraphArea().toNearestInt().getHeight();
+        press (view.maskButton);
+        settle();
+        check ("Masking button: masking on", get (pid::maskOn), 1.0f, 0.0f);
+        check1 ("  control row comes down above the graph", plot.getMaskStrip().isVisible() && plot.getGraphArea().toNearestInt().getHeight() < plotH - 20);
+        auto menu = plot.createReferenceMenu();
+        StringArray items;
+        for (PopupMenu::MenuItemIterator it (menu, true); it.next();)
+            items.add (it.getItem().text);
+        check1 ("  Reference list has the other instance by name", items.contains (procB->getDisplayName()) && ! items.contains (procA->getDisplayName()));
+        runAudio (1.0, procB.get());
+        settle();
+        float sum = 0.0f;
+        for (int b = 0; b < kMaskBands; ++b) sum += plot.testMaskRealtime (1, b);
+        check ("  nothing shown before a Reference is chosen", sum, 0.0f, 0.0f);
+        plot.referenceMenuChosen (3 + procB->getSlotIndex());
+        check ("  choosing it sets the reference", get (pid::maskRef), (float) (procB->getSlotIndex() + 2), 0.0f);
+        plot.getMaskTypeButton().setIndex (2);
+        setP (pid::maskSens, 60.0f);
+        runAudio (4.0, procB.get(), 2.0f);
+        settle();
+        auto bandAt = [] (float hz) { int best = 0; for (int b = 0; b < kMaskBands; ++b) if (std::abs (maskBandCentreHz (b) - hz) < std::abs (maskBandCentreHz (best) - hz)) best = b; return best; };
+        auto meanIn = [&] (int post, float lo, float hi, bool hist)
+        {
+            float s = 0.0f; int n = 0;
+            for (int b = bandAt (lo); b <= bandAt (hi); ++b, ++n)
+                s += hist ? plot.testMaskHistogram (post, b) : plot.testMaskRealtime (post, b);
+            return s / (float) jmax (1, n);
+        };
+        say ("  masking amounts (this masks reference), histogram pre EQ: 100-200 Hz " + String (meanIn (0, 100, 200, true), 2)
+             + ", 200-600 Hz " + String (meanIn (0, 200, 600, true), 2) + ", 6-12 kHz " + String (meanIn (0, 6000, 12000, true), 2));
+        const float preLowMid = meanIn (0, 200.0f, 600.0f, true);
+        check1 ("  this track (drums + bass, +6 dB) masks the pad in the low mids: histogram", preLowMid > 0.2f);
+        check1 ("  ... realtime bands there too", meanIn (1, 200.0f, 600.0f, false) > 0.1f);
+        check ("  none where the pad has nothing (6-12 kHz)", meanIn (0, 6000.0f, 12000.0f, true), 0.0f, 0.02f);
+        savePng (*ed, File (prefix + "_masking.png"));
+
+        // cut this track where they collide: the filled (post EQ) histogram drops below the outline (pre EQ)
+        setP (bp (2, "gT"), -12.0f); setP (bp (2, "gN"), -12.0f); setP (bp (2, "qT"), 0.6f); setP (bp (2, "qN"), 0.6f);
+        runAudio (5.0, procB.get(), 2.0f);
+        settle();
+        const float pre2 = meanIn (0, 200.0f, 600.0f, true), post2 = meanIn (1, 200.0f, 600.0f, true);
+        say ("  after a -12 dB cut at 300 Hz: pre EQ " + String (pre2, 2) + ", post EQ " + String (post2, 2));
+        check1 ("  after a -12 dB cut at 300 Hz: post EQ masking well below pre EQ", pre2 > 0.2f && post2 < pre2 * 0.6f);
+        savePng (*ed, File (prefix + "_masking_cut.png"));
+
+        press (plot.getMaskDirButton());
+        check ("  direction button: Reference masks this track", get (pid::maskDir), 1.0f, 0.0f);
+        runAudio (4.0, procB.get(), 2.0f);
+        settle();
+        const float revPre = meanIn (0, 200.0f, 600.0f, true);
+        say ("  reference masks this: histogram pre EQ 200-600 Hz " + String (revPre, 2) + ", post EQ " + String (meanIn (1, 200, 600, true), 2));
+        check1 ("  ... this louder track is masked far less by the pad than it masks the pad (pre EQ)", revPre < pre2 * 0.6f);
+        press (plot.getMaskDirButton());
+
+        plot.getMaskTypeButton().setIndex (0);
+        runAudio (1.0, procB.get(), 2.0f);
+        settle();
+        savePng (*ed, File (prefix + "_masking_realtime.png"));
+        plot.getMaskTypeButton().setIndex (1);
+        runAudio (1.0, procB.get(), 2.0f);
+        settle();
+        savePng (*ed, File (prefix + "_masking_histogram.png"));
+        plot.getMaskTypeButton().setIndex (2);
+
+        setP (pid::maskSens, 1.0f);
+        runAudio (3.0, procB.get(), 2.0f);
+        settle();
+        const float lowSens = meanIn (0, 200.0f, 600.0f, true);
+        check1 ("  Sensitivity 1 %: far less shown than at 60 %", lowSens < pre2 * 0.5f);
+        setP (pid::maskSens, 60.0f);
+
+        // the reference track stops (transport stopped / deleted): the display empties, nothing breaks
+        runAudio (1.5);
+        settle();
+        check ("  reference stops playing: realtime display empties", meanIn (1, 200.0f, 600.0f, false), 0.0f, 0.02f);
+        const String nameB = procB->getDisplayName();
+        procB.reset();
+        runAudio (0.5);
+        settle();
+        check1 ("  reference instance deleted: no reference, editor still running", plot.getMaskRefButton().getButtonText() != nameB);
+        procB = std::make_unique<FxAudioProcessor>();
+        procB->setPlayConfigDetails (2, 2, sr, block);
+        procB->prepareToPlay (sr, block);
+        procB->setInstanceName ("Pad Bus");
+        runAudio (2.0, procB.get(), 2.0f);
+        settle();
+        check1 ("  a new instance in its place is picked up under its own name", plot.getMaskRefButton().getButtonText() == "Pad Bus");
+        check1 ("  ... and masking shows again", meanIn (1, 200.0f, 600.0f, false) + meanIn (0, 200.0f, 600.0f, false) > 0.05f);
+
+        // session reload: the reference is found again by name
+        MemoryBlock mb;
+        procA->getStateInformation (mb);
+        setP (pid::maskRef, 0.0f);
+        procA->setStateInformation (mb.getData(), (int) mb.getSize());
+        check ("  state reload: reference found again by its name", get (pid::maskRef), (float) (procB->getSlotIndex() + 2), 0.0f);
+
+        press (view.maskButton);
+        settle();
+        check1 ("Masking off: control row gone", ! plot.getMaskStrip().isVisible());
+        procA->presets.load (0);
+    }
+
+    // ================================================================ 7) master: meters, clip, solo, tracking bypass
+    {
+        for (int k = 0; k < 2; ++k)
+        {
+            const auto c0 = view.master.getClipArea (k).getCentre().toFloat();
+            view.master.mouseDown (mk (view.master, c0, c0, 1, false, left));     // clear what the louder masking runs left
+        }
+        runAudio (1.0, procB.get());
+        settle();
+        check1 ("meters: Transient and Tonal both show level", view.master.testPeak (kT) > -40.0f && view.master.testPeak (kN) > -40.0f);
+        check1 ("  RMS below peak", view.master.testRms (kT) < view.master.testPeak (kT) + 0.5f);
+        check1 ("  no clip", ! view.master.testClip (kT) && ! view.master.testClip (kN));
+        setP (pid::outT, 24.0f);
+        runAudio (1.0);
+        settle();
+        check1 ("  +24 dB on Transient: clip indicator lights", view.master.testClip (kT));
+        setP (pid::outT, 0.0f);
+        runAudio (1.0);
+        settle();
+        check1 ("  ... and stays lit", view.master.testClip (kT));
+        const auto cb = view.master.getClipArea (kT).getCentre().toFloat();
+        view.master.mouseDown (mk (view.master, cb, cb, 1, false, left));
+        runAudio (0.3);
+        settle();
+        check1 ("  a click clears it", ! view.master.testClip (kT));
+
+        press (view.master.soloT);
+        check ("Solo T button", get (pid::solo), 1.0f, 0.0f);
+        press (view.master.soloN);
+        check ("Solo Tn button", get (pid::solo), 2.0f, 0.0f);
+        press (view.master.soloN);
+        check ("  again: off", get (pid::solo), 0.0f, 0.0f);
+        press (view.master.panModeButton);
+        check ("PAN label button: M/S", get (pid::mpmode), 1.0f, 0.0f);
+        press (view.master.panModeButton);
+        view.master.gdMenuChosen (2);
+        check ("Global Dyn menu: Transient", get (pid::gdOn), (float) TriTransient, 0.0f);
+        view.master.gdMenuChosen (1);
+
+        const int lat = procA->getLatencySamples();
+        press (view.master.tracking);
+        settle();
+        check ("Tracking Bypass button: this instance reports latency", (float) procA->getLatencySamples(), 0.0f, 0.0f);
+        check ("  the other instance too", (float) procB->getLatencySamples(), 0.0f, 0.0f);
+        check ("  the other instance's parameter follows", procB->apvts.getParameter (pid::trkbyp)->getValue(), 1.0f, 0.0f);
+        {
+            AudioBuffer<float> buf (2, block), ref (2, block);
+            MidiBuffer midi;
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, 4096, block);
+            ref.makeCopyOf (buf);
+            procB->processBlock (buf, midi);
+            float diff = 0.0f;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < block; ++i)
+                    diff = jmax (diff, std::abs (buf.getSample (c, i) - ref.getSample (c, i)));
+            check ("  the other instance passes audio through untouched", diff, 0.0f, 0.0f);
+        }
+        check1 ("  latency label says so", view.latencyLabel.getText().contains ("Tracking Bypass"));
+        press (view.master.tracking);
+        settle();
+        check ("  again: latency back on this instance", (float) procA->getLatencySamples(), (float) lat, 0.0f);
+        check ("  and on the other", (float) procB->getLatencySamples(), (float) lat, 0.0f);
+    }
+
+    // ================================================================ 8) presets, A/B, state
+    {
+        const auto names = procA->presets.getNames();
+        check1 ("presets: None first, 10-20 factory presets", names[0] == "None" && procA->presets.getNumFactory() >= 10 && procA->presets.getNumFactory() <= 21);
+        procA->presets.load (1);
+        settle();
+        check ("factory preset 2 (Kick): Source = Kick", get (pid::source), 2.0f, 0.0f);
+        check ("  band 1 on with +5 dB on Transient only", get (bp (1, "gT")) - get (bp (1, "gN")), 5.0f, 0.01f);
+        check1 ("  preset box shows it", view.presetBox.getText() == names[1]);
+        setP (pid::srclock, 1.0f);
+        procA->presets.load (7);
+        check ("Source Lock: loading a Vocal preset keeps Source = Kick", get (pid::source), 2.0f, 0.0f);
+        setP (pid::srclock, 0.0f);
+        setP (pid::maskOn, 1.0f); setP (pid::eqbyp, 1.0f);
+        procA->presets.load (0);
+        check ("None: bands off again", get (bp (1, "on")), 0.0f, 0.0f);
+        check ("  presets leave Masking / EQ Bypass alone", get (pid::maskOn) + get (pid::eqbyp), 2.0f, 0.0f);
+        setP (pid::maskOn, 0.0f); setP (pid::eqbyp, 0.0f);
+
+        setP (bp (3, "on"), 1.0f); setP (bp (3, "gT"), 4.5f); setP (pid::sep, 66.0f);
+        check1 ("save a user preset (temp folder)", procA->presets.saveUser ("UiShot test") && testRoot.getChildFile ("Presets/UiShot test.xml").existsAsFile());
+        procA->presets.load (0);
+        procA->presets.load (procA->presets.getNames().indexOf ("UiShot test"));
+        check ("  loading it back: band 3 Transient gain", get (bp (3, "gT")), 4.5f, 0.001f);
+        check ("  Separation", get (pid::sep), 66.0f, 0.01f);
+        const File exported = testRoot.getChildFile ("exported.xml");
+        check1 ("Save to file / Load from file", procA->presets.saveToFile (exported) && (procA->presets.load (0), procA->presets.loadFromFile (exported)) && std::abs (get (bp (3, "gT")) - 4.5f) < 0.001f);
+        testRoot.getChildFile ("Presets/UiShot test.xml").deleteFile();
+        check1 ("Import copies into the user folder and loads", procA->presets.importFile (exported) && testRoot.getChildFile ("Presets/exported.xml").existsAsFile());
+        auto sm = view.createSaveMenu();
+        int nItems = 0;
+        for (PopupMenu::MenuItemIterator it (sm, true); it.next();) ++nItems;
+        check1 ("Save menu: Save / Save as / Save to file / Load / Import", nItems >= 5);
+
+        procA->presets.load (0);
+        settle();
+        setP (bp (3, "on"), 1.0f); setP (bp (3, "gT"), 3.0f);
+        press (view.copyButton);          // A -> B
+        setP (bp (3, "gT"), -7.0f);              // A now differs
+        press (view.bButton);
+        settle();
+        check ("A/B: B holds the copied setting", get (bp (3, "gT")), 3.0f, 0.001f);
+        press (view.aButton);
+        settle();
+        check ("  A holds its own", get (bp (3, "gT")), -7.0f, 0.001f);
+
+        // state round trip into a fresh instance, including what the editor keeps
+        setP (pid::source, 9.0f); setP (bp (3, "atN"), 40.0f); setP (pid::gd ("kn", kT), 21.0f); setP (pid::anSrc, 3.0f);
+        procA->uiZoom = 1; procA->uiPanel = 1; procA->uiDynOpen = 8;
+        procA->setInstanceName ("Drum Bus");
+        MemoryBlock mb;
+        procA->getStateInformation (mb);
+        auto procC = std::make_unique<FxAudioProcessor>();
+        procC->setStateInformation (mb.getData(), (int) mb.getSize());
+        int mism = 0;
+        for (auto* p : procA->getParameters())
+            if (auto* rp = dynamic_cast<RangedAudioParameter*> (p))
+                if (rp->getParameterID() != pid::maskRef
+                    && std::abs (rp->getValue() - procC->apvts.getParameter (rp->getParameterID())->getValue()) > 1.0e-6f)
+                    ++mism;
+        check ("state round trip: parameter mismatches", (float) mism, 0.0f, 0.0f);
+        check1 ("  zoom, panel, open popouts, instance name restored",
+                procC->uiZoom == 1 && procC->uiPanel == 1 && procC->uiDynOpen == 8 && procC->getInstanceName() == "Drum Bus");
+
+        // a state from an older version without some parameters: those load at their defaults, not at what
+        // the instance happened to have
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        int removed = 0;
+        if (xml != nullptr)
+            if (auto* st = xml->getChildByName (procA->apvts.state.getType()))
+                for (auto* id : { "b3_atN", "gd_knT" })
+                    for (auto* e = st->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                        if (e->getStringAttribute ("id") == id) { st->removeChildElement (e, true); ++removed; break; }
+        MemoryBlock old;
+        if (xml != nullptr)
+            AudioProcessor::copyXmlToBinary (*xml, old);
+        procC->setStateInformation (old.getData(), (int) old.getSize());
+        auto getC = [&] (const String& id) { auto* p = procC->apvts.getParameter (id); return p->convertFrom0to1 (p->getValue()); };
+        check ("state without two parameters (removed)", (float) removed, 2.0f, 0.0f);
+        check ("  missing Attack loads as Auto", getC ("b3_atN"), 0.0f, 0.0f);
+        check ("  missing Knee loads as 6 dB", getC ("gd_knT"), 6.0f, 0.001f);
+        check ("  the rest loads", getC (pid::source), 9.0f, 0.0f);
+        procC.reset();
+        procA->uiZoom = 1; procA->uiPanel = 0; procA->uiDynOpen = 0;
+        procA->presets.load (0);
+        setP (pid::anSrc, 1.0f);
+    }
+
+    // ================================================================ band solo: only the band's range is heard
+    {
+        procA->presets.load (0);
+        setP (bp (3, "on"), 1.0f); setP (bp (3, "freq"), 1000.0f); setP (bp (3, "qT"), 4.0f); setP (bp (3, "qN"), 4.0f);
+        const int n = (int) sr * 2;
+        auto level = [&] (bool solo, double hz)
+        {
+            procA->soloBand.store (solo ? 3 : -1);
+            procA->soloBandSrc.store (TriBoth);
+            procA->prepareToPlay (sr, block);
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer midi;
+            double re = 0.0, im = 0.0;
+            int count = 0;
+            for (int pos = 0; pos + block <= n; pos += block)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const double t = (pos + i) / sr;
+                    const float v = (float) (0.2 * std::sin (2.0 * MathConstants<double>::pi * 100.0 * t) + 0.2 * std::sin (2.0 * MathConstants<double>::pi * 1000.0 * t));
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                procA->processBlock (buf, midi);
+                if (pos > (int) sr)
+                    for (int i = 0; i < block; ++i, ++count)
+                    {
+                        const double t = (pos + i) / sr;
+                        re += buf.getSample (0, i) * std::cos (2.0 * MathConstants<double>::pi * hz * t);
+                        im += buf.getSample (0, i) * std::sin (2.0 * MathConstants<double>::pi * hz * t);
+                    }
+            }
+            return (float) (20.0 * std::log10 (2.0 * std::sqrt (re * re + im * im) / count + 1.0e-12));
+        };
+        const float in1k = level (false, 1000.0), in100 = level (false, 100.0);
+        const float so1k = level (true, 1000.0), so100 = level (true, 100.0);
+        check ("band solo at 1 kHz (Q 4): the 1 kHz tone passes", so1k - in1k, 0.0f, 0.3f);
+        check1 ("  the 100 Hz tone is cut by more than 30 dB (" + String (so100 - in100, 1) + " dB)", so100 - in100 < -30.0f);
+        procA->soloBand.store (-1);
+        procA->presets.load (0);
+        procA->prepareToPlay (sr, block);
+    }
+
+    // ================================================================ 9) bursty host: displays hold still between bursts
+    {
+        const int n = (int) (sr * 4.0);
+        AudioBuffer<float> tone (2, n);
+        for (int i = 0; i < n; ++i)
+            for (int c = 0; c < 2; ++c)
+                tone.setSample (c, i, 0.25f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * i / sr));
+        std::vector<float> meterSeen, specSeen;
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer midi;
+        const int burstMs = (int) (4.0 * block * 1000.0 / sr);
+        int pos = 0, burst = 0;
+        while (pos + 4 * block <= n)
+        {
+            for (int b = 0; b < 4; ++b, pos += block)
+            {
+                for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, tone, c, pos, block);
+                procA->processBlock (buf, midi);
+            }
+            // several display frames pass before the next burst arrives
+            for (int f = 0; f < 3; ++f)
+            {
+                MessageManager::getInstance()->runDispatchLoopUntil (burstMs / 3);
+                if (++burst > 40 * 3)
+                {
+                    meterSeen.push_back (view.master.testPeak (kN));
+                    specSeen.push_back (plot.testTrace (RingPostN, 1000.0f));
+                }
+            }
+        }
+        auto range = [] (const std::vector<float>& v) { return v.empty() ? 99.0f : *std::max_element (v.begin(), v.end()) - *std::min_element (v.begin(), v.end()); };
+        check ("bursty host: Tonal meter holds still (range dB)", range (meterSeen), 0.0f, 0.3f);
+        check ("bursty host: spectrum at the tone holds still (range dB)", range (specSeen), 0.0f, 0.8f);
+    }
+
+    // ================================================================ 10) themes, UI scale
+    {
+        auto& gear = view.gearButton;
+        check1 ("gear button at the top right", gear.isVisible() && gear.getRight() > view.getWidth() - 20 && gear.getY() < 12);
+        auto menu = view.createSettingsMenu();
+        StringArray items;
+        for (PopupMenu::MenuItemIterator it (menu, true); it.next();)
+            items.add (it.getItem().text);
+        check1 ("settings menu: Sakura, Dark, scales", items.contains ("Sakura") && items.contains ("Dark") && items.contains ("125 %"));
+
+        // a second editor (another instance's window) must follow
+        std::unique_ptr<AudioProcessorEditor> edB (procB->createEditor());
+        view.settingsMenuChosen (2);
+        settle();
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        auto imgB = edB->createComponentSnapshot (edB->getLocalBounds(), true, 1.0f);
+        check1 ("Dark: this window redrawn", sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Dark).bar));
+        check1 ("  the other open window too", sameColour (imgB.getPixelAt (4, 4), paletteFor (ThemeId::Dark).bar));
+        check1 ("  saved (temp settings file)", ThemeManager::loadSaved() == ThemeId::Dark && testRoot.getChildFile ("test.settings").existsAsFile());
+
+        const int w0 = ed->getWidth(), h0 = ed->getHeight();
+        view.settingsMenuChosen (12);     // 125 %
+        settle();
+        check ("UI scale 125 %: window width", (float) ed->getWidth(), (float) w0 * 1.25f, 1.0f);
+        check ("  window height", (float) ed->getHeight(), (float) h0 * 1.25f, 1.0f);
+        check ("  the other window too", (float) edB->getWidth(), (float) w0 * 1.25f, 1.0f);
+        savePng (*ed, File (prefix + "_scale125_dark.png"));
+        view.settingsMenuChosen (11);     // 100 %
+        settle();
+        check ("  100 % again", (float) ed->getWidth(), (float) w0, 1.0f);
+        edB.reset();
+
+        ed->setSize (FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH);
+        settle();
+        runAudio (0.5);
+        savePng (*ed, File (prefix + "_min_size_dark.png"));
+        ed->setSize (w0, h0);
+        settle();
+    }
+
+    // ================================================================ 11) pictures for the documentation
+    auto showcase = [&]
+    {
+        procA->presets.load (0);
+        setP (pid::source, 1.0f);
+        setP (bp (0, "on"), 1.0f); setP (bp (0, "freq"), 35.0f); setP (bp (0, "freq2"), 35.0f); setP (bp (0, "slope"), 2.0f);
+        setP (bp (1, "on"), 1.0f); setP (bp (1, "freq"), 75.0f); setP (bp (1, "gT"), 6.0f); setP (bp (1, "gN"), 0.0f);
+        setP (bp (2, "on"), 1.0f); setP (bp (2, "freq"), 320.0f); setP (bp (2, "gT"), -1.0f); setP (bp (2, "gN"), -5.5f); setP (bp (2, "qT"), 1.4f); setP (bp (2, "qN"), 1.4f);
+        setP (bp (4, "on"), 1.0f); setP (bp (4, "freq"), 2600.0f); setP (bp (4, "gT"), 4.5f); setP (bp (4, "gN"), 4.5f); setP (bp (4, "qT"), 0.9f); setP (bp (4, "qN"), 0.9f);
+        setP (bp (4, "dyn"), (float) TriBoth); setP (bp (4, "rT"), -6.0f); setP (bp (4, "rN"), -6.0f); setP (bp (4, "thT"), -40.0f); setP (bp (4, "thN"), -40.0f);
+        setP (bp (6, "on"), 1.0f); setP (bp (6, "freq"), 9000.0f); setP (bp (6, "gT"), 5.0f); setP (bp (6, "gN"), -2.0f);
+        setP (pid::anSrc, 1.0f); setP (pid::anRoute, 1.0f);
+        procA->uiZoom = 1;
+    };
+    showcase();
+    runAudio (3.0, procB.get());
+    settle();
+    savePng (*ed, File (prefix + "_dark.png"));
+    check ("curve: HP at 35 Hz, 24 dB/oct reads -19.4 dB at 20 Hz (Tonal)", plot.testCurveDb (kN, 20.0f), -19.4f, 0.6f);
+    view.settingsMenuChosen (1);
+    settle();
+    {
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        check1 ("Sakura again: redrawn and saved", sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Sakura).bar) && ThemeManager::loadSaved() == ThemeId::Sakura);
+    }
+    runAudio (2.0, procB.get());
+    settle();
+    savePng (*ed, File (prefix + "_sakura.png"));
+
+    // masking picture in Sakura: this track against the pad
+    setP (pid::maskOn, 1.0f); setP (pid::maskRef, (float) (procB->getSlotIndex() + 2)); setP (pid::maskSens, 60.0f);
+    setP (bp (2, "gT"), -8.0f); setP (bp (2, "gN"), -8.0f); setP (bp (2, "qT"), 0.7f); setP (bp (2, "qN"), 0.7f);
+    runAudio (5.0, procB.get(), 2.0f);
+    settle();
+    savePng (*ed, File (prefix + "_masking_sakura.png"));
+    setP (pid::maskOn, 0.0f);
+
+    // mono instance: pan controls are not offered
+    {
+        auto mono = std::make_unique<FxAudioProcessor>();
+        mono->setPlayConfigDetails (1, 1, sr, block);
+        mono->prepareToPlay (sr, block);
+        std::unique_ptr<AudioProcessorEditor> em (mono->createEditor());
+        auto* fe = dynamic_cast<FxAudioProcessorEditor*> (em.get());
+        fe->getView().runTimerNow();
+        check1 ("mono instance: Pan panel button disabled", ! fe->getView().bands.panButton.isEnabled());
+        check1 ("  master Pan disabled", ! fe->getView().master.pan.isEnabled());
+        AudioBuffer<float> buf (1, block);
+        MidiBuffer midi;
+        buf.copyFrom (0, 0, sigA, 0, 0, block);
+        mono->processBlock (buf, midi);
+        MessageManager::getInstance()->runDispatchLoopUntil (50);
+        savePng (*em, File (prefix + "_mono.png"));
+    }
+
+    say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
+
+    edOwner.reset();
+    procA.reset();
+    procB.reset();
+    testRoot.deleteRecursively();
+    say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
+    return fails == 0 ? 0 : 4;
+}

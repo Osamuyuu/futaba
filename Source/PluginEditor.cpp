@@ -1,0 +1,497 @@
+#include "PluginEditor.h"
+
+using namespace fx;
+
+namespace
+{
+    const float kScales[] = { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
+    const float kZoomDb[] = { 6.0f, 12.0f, 18.0f, 30.0f };
+}
+
+//==============================================================================
+MainView::MainView (FxAudioProcessor& p)
+    : plot (p), master (p), bands (p), gdPanel (p),
+      analyzerButton (p.apvts, pid::anOn, "Analyzer"),
+      maskButton (p.apvts, pid::maskOn, "Masking"),
+      sourceButton (p.apvts, pid::source),
+      lockButton (p.apvts, pid::srclock, "Lock"),
+      sepField (p.apvts, pid::sep), decayField (p.apvts, pid::decay), smoothField (p.apvts, pid::smooth),
+      splitLabel ("SPLIT", 13.5f, true),
+      sourceLabel ("Source", 13.0f, false, juce::Justification::centredRight),
+      sepLabel ("Transient Separation", 13.0f, false, juce::Justification::centredRight),
+      decayLabel ("Transient Decay", 13.0f, false, juce::Justification::centredRight),
+      smoothLabel ("Smoothing", 13.0f, false, juce::Justification::centredRight),
+      hintLabel ({}, 13.0f, false),
+      latencyLabel ({}, 12.5f, false, juce::Justification::centredRight),
+      proc (p)
+{
+    // top bar
+    presetBox.setTextWhenNothingSelected ("-");
+    presetBox.onChange = [this]
+    {
+        const int id = presetBox.getSelectedId();
+        if (id > 0 && id - 1 != proc.presets.getCurrentIndex())
+            proc.presets.load (id - 1);
+    };
+    prevButton.onClick = [this] { proc.presets.step (-1); };
+    nextButton.onClick = [this] { proc.presets.step (+1); };
+    saveButton.onClick = [this]
+    {
+        juce::Component::SafePointer<MainView> safe (this);
+        createSaveMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&saveButton),
+                                        [safe] (int r) { if (safe != nullptr) safe->saveMenuChosen (r); });
+    };
+    undoButton.onClick = [this] { proc.undoManager.undo(); };
+    redoButton.onClick = [this] { proc.undoManager.redo(); };
+    aButton.onClick = [this] { proc.selectSlot (0); };
+    bButton.onClick = [this] { proc.selectSlot (1); };
+    copyButton.onClick = [this] { proc.copyActiveToOther(); };
+    analyzerMenu.setButtonText (juce::String::fromUTF8 (u8"▾"));
+    zoomMenu.setButtonText (juce::String::fromUTF8 (u8"▾"));
+    analyzerMenu.onClick = [this]
+    {
+        juce::Component::SafePointer<MainView> safe (this);
+        createAnalyzerMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&analyzerMenu),
+                                            [safe] (int r) { if (safe != nullptr) safe->analyzerMenuChosen (r); });
+    };
+    zoomButton.onClick = [this] { plot.fitZoom(); };
+    zoomMenu.onClick = [this]
+    {
+        juce::Component::SafePointer<MainView> safe (this);
+        createZoomMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zoomMenu),
+                                        [safe] (int r) { if (safe != nullptr) safe->zoomMenuChosen (r); });
+    };
+    gearButton.onClick = [this]
+    {
+        juce::Component::SafePointer<MainView> safe (this);
+        createSettingsMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton),
+                                            [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
+    };
+
+    setHint (presetBox, ko (u8"프리셋 — 위쪽은 기본(Factory), 구분선 아래는 내가 저장한 프리셋"));
+    setHint (prevButton, ko (u8"이전 프리셋"));
+    setHint (nextButton, ko (u8"다음 프리셋"));
+    setHint (saveButton, ko (u8"Save — 저장 / 다른 이름으로 저장 / 파일로 저장 / 파일에서 불러오기 / 가져오기(Import)"));
+    setHint (undoButton, ko (u8"Undo — 마지막 변경 되돌리기"));
+    setHint (redoButton, ko (u8"Redo — 되돌린 변경 다시 적용"));
+    setHint (aButton, ko (u8"A — 비교용 설정 A (프로젝트에는 저장되지 않는 임시 슬롯)"));
+    setHint (bButton, ko (u8"B — 비교용 설정 B"));
+    setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽(A↔B) 슬롯에 복사"));
+    setHint (analyzerButton, ko (u8"Analyzer — 스펙트럼 분석기 켜기/끄기"));
+    setHint (analyzerMenu, ko (u8"Analyzer 옵션 — Source(All / Split / Transient / Tonal), Routing(Pre / Post), Resolution, Decay, Freeze"));
+    setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역 표시. 켜면 그래프 위에 설정 줄이 내려옵니다 (비교할 트랙에도 이 플러그인이 필요)"));
+    setHint (zoomButton, ko (u8"Zoom — 그래프의 dB 범위를 지금 곡선에 맞춤"));
+    setHint (zoomMenu, ko (u8"Zoom 목록 — ±6 / ±12 / ±18 / ±30 dB"));
+    setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율"));
+    setHint (sourceButton, ko (u8"Source — 소스 종류에 맞춘 분리 튜닝. 들어오는 소리와 맞는 것을 고르면 가장 잘 나뉩니다"));
+    setHint (lockButton, ko (u8"Source Lock — 프리셋을 바꿔도 Source를 그대로 둠"));
+    setHint (sepField, ko (u8"Transient Separation — 올릴수록 Transient로 분류되는 부분이 줄고 경계가 또렷해집니다 (Solo로 들으며 맞추세요)"));
+    setHint (decayField, ko (u8"Transient Decay — Transient 구간이 닫히는 속도를 늦춤 = Transient가 길어지고 Tonal이 천천히 올라옴"));
+    setHint (smoothField, ko (u8"Smoothing — 판단 속도를 늦춰 튀는 소리·거친 전환을 다듬음. 올릴수록 두 곡선의 차이가 줄어듭니다"));
+
+    for (auto* c : std::initializer_list<juce::Component*> { &presetBox, &prevButton, &nextButton, &saveButton, &undoButton, &redoButton, &aButton, &bButton,
+                                                              &copyButton, &analyzerButton, &analyzerMenu, &maskButton, &zoomButton, &zoomMenu, &gearButton,
+                                                              &plot, &master, &bands, &splitLabel, &sourceLabel, &sourceButton, &lockButton, &sepLabel,
+                                                              &sepField, &decayLabel, &decayField, &smoothLabel, &smoothField, &hintLabel, &latencyLabel })
+        addAndMakeVisible (*c);
+    addChildComponent (gdPanel);
+    splitLabel.colour = [] { return pal().text; };
+
+    bands.onLayoutChanged = [this] { resized(); };
+    master.onGdPopout = [this]
+    {
+        proc.uiGdOpen = ! proc.uiGdOpen;
+        resized();
+    };
+
+    theme->addChangeListener (this);
+    addMouseListener (this, true);   // begin a new undo transaction on every click
+    refreshPresetBox();
+    applyTheme();
+    startTimerHz (30);
+}
+
+MainView::~MainView()
+{
+    stopTimer();
+    theme->removeChangeListener (this);
+    removeMouseListener (this);
+}
+
+void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    applyTheme();
+    if (onScaleChanged && theme->getScale() != lastScale)
+        onScaleChanged (theme->getScale());
+    lastScale = theme->getScale();
+}
+
+void MainView::applyTheme()
+{
+    if (auto* lf = dynamic_cast<FxLookAndFeel*> (&getLookAndFeel()))
+        lf->applyPalette (pal());
+    sendLookAndFeelChange();
+    plot.themeChanged();
+    bands.refresh();
+    master.refresh();
+    repaint();
+}
+
+void MainView::mouseDown (const juce::MouseEvent&)
+{
+    proc.undoManager.beginNewTransaction();
+}
+
+//==============================================================================
+juce::PopupMenu MainView::createSettingsMenu() const
+{
+    const auto cur = currentTheme();
+    juce::PopupMenu m;
+    m.addSectionHeader ("Theme");
+    m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
+    m.addItem (2, "Dark", true, cur == ThemeId::Dark);
+    m.addSectionHeader (ko (u8"화면 배율 (UI Scale)"));
+    for (int i = 0; i < 5; ++i)
+        m.addItem (10 + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true, std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    return m;
+}
+
+void MainView::settingsMenuChosen (int r)
+{
+    if (r == 1)      theme->setTheme (ThemeId::Sakura);
+    else if (r == 2) theme->setTheme (ThemeId::Dark);
+    else if (r >= 10 && r < 15) theme->setScale (kScales[r - 10]);
+}
+
+juce::PopupMenu MainView::createAnalyzerMenu() const
+{
+    auto idx = [this] (const juce::String& id) { return juce::roundToInt (plainValue (proc.apvts.getParameter (id))); };
+    auto sub = [&] (const juce::String& id, int base, int disabledItem = -1)
+    {
+        juce::PopupMenu s;
+        auto* c = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter (id));
+        for (int i = 0; i < c->choices.size(); ++i)
+            s.addItem (base + i, c->choices[i], i != disabledItem, idx (id) == i);
+        return s;
+    };
+    juce::PopupMenu m;
+    m.addSubMenu ("Source", sub (pid::anSrc, 100));
+    m.addSubMenu ("Routing", sub (pid::anRoute, 110, idx (pid::anSrc) == 0 ? -1 : 2));   // Pre + Post only with Source = All
+    m.addSubMenu ("Resolution", sub (pid::anRes, 120));
+    m.addSubMenu ("Decay", sub (pid::anDecay, 130));
+    m.addItem (140, "Freeze", true, proc.apvts.getParameter (pid::anFreeze)->getValue() > 0.5f);
+    return m;
+}
+
+void MainView::analyzerMenuChosen (int r)
+{
+    auto set = [this] (const juce::String& id, float v) { setPlainGesture (proc.apvts.getParameter (id), v); };
+    if (r >= 100 && r < 104)
+    {
+        set (pid::anSrc, (float) (r - 100));
+        if (r != 100 && juce::roundToInt (plainValue (proc.apvts.getParameter (pid::anRoute))) == 2)
+            set (pid::anRoute, 1.0f);
+    }
+    else if (r >= 110 && r < 113) set (pid::anRoute, (float) (r - 110));
+    else if (r >= 120 && r < 124) set (pid::anRes, (float) (r - 120));
+    else if (r >= 130 && r < 134) set (pid::anDecay, (float) (r - 130));
+    else if (r == 140) set (pid::anFreeze, proc.apvts.getParameter (pid::anFreeze)->getValue() > 0.5f ? 0.0f : 1.0f);
+}
+
+juce::PopupMenu MainView::createZoomMenu() const
+{
+    juce::PopupMenu m;
+    m.addItem (1, ko (u8"곡선에 맞춤 (Fit)"));
+    m.addSeparator();
+    for (int i = 0; i < 4; ++i)
+        m.addItem (10 + i, juce::String::fromUTF8 (u8"±") + juce::String (juce::roundToInt (kZoomDb[i])) + " dB", true, proc.uiZoom == i);
+    return m;
+}
+
+void MainView::zoomMenuChosen (int r)
+{
+    if (r == 1) plot.fitZoom();
+    else if (r >= 10 && r < 14) { proc.uiZoom = r - 10; plot.repaint(); }
+}
+
+juce::PopupMenu MainView::createSaveMenu() const
+{
+    juce::PopupMenu m;
+    const bool user = proc.presets.getCurrentIndex() >= proc.presets.getNumFactory();
+    m.addItem (1, ko (u8"저장 (Save)") + (user ? " - " + proc.presets.getCurrentName() : juce::String()), user);
+    m.addItem (2, ko (u8"다른 이름으로 저장... (Save as)"));
+    m.addItem (3, ko (u8"파일로 저장... (Save to file)"));
+    m.addSeparator();
+    m.addItem (4, ko (u8"파일에서 불러오기... (Load)"));
+    m.addItem (5, ko (u8"가져오기... (Import: 내 프리셋 폴더로 복사)"));
+    return m;
+}
+
+void MainView::saveMenuChosen (int r)
+{
+    if (r == 1)      { proc.presets.saveUser (proc.presets.getCurrentName()); refreshPresetBox(); }
+    else if (r == 2) openSaveOverlay();
+    else if (r >= 3 && r <= 5) chooseFile (r);
+}
+
+void MainView::chooseFile (int what)
+{
+    const bool saving = what == 3;
+    auto start = PresetManager::getUserDirectory();
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    chooser = std::make_unique<juce::FileChooser> (saving ? ko (u8"프리셋을 파일로 저장") : ko (u8"프리셋 파일 선택"),
+                                                   saving ? start.getChildFile (proc.presets.getCurrentName() + ".xml") : start, "*.xml");
+    juce::Component::SafePointer<MainView> safe (this);
+    const int mode = saving ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting
+                             : juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+    chooser->launchAsync (mode, [safe, what] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr)
+            return;
+        const auto f = fc.getResult();
+        if (f == juce::File())
+            return;
+        if (what == 3)      safe->proc.presets.saveToFile (f.withFileExtension ("xml"));
+        else if (what == 4) safe->proc.presets.loadFromFile (f);
+        else                safe->proc.presets.importFile (f);
+        safe->refreshPresetBox();
+    });
+}
+
+void MainView::refreshPresetBox()
+{
+    proc.presets.refresh();
+    presetBox.clear (juce::dontSendNotification);
+    const auto names = proc.presets.getNames();
+    const int nF = proc.presets.getNumFactory();
+    juce::PopupMenu factory, user;
+    for (int i = 0; i < names.size(); ++i)
+    {
+        if (i == 0)
+            presetBox.addSectionHeading ("Factory");
+        if (i == nF && nF < names.size())
+        {
+            presetBox.addSeparator();
+            presetBox.addSectionHeading ("User");
+        }
+        presetBox.addItem (names[i], i + 1);
+    }
+    const int cur = proc.presets.getCurrentIndex();
+    if (cur >= 0) presetBox.setSelectedId (cur + 1, juce::dontSendNotification);
+    else          presetBox.setText (proc.presets.getCurrentName(), juce::dontSendNotification);
+    lastPresetIndex = cur;
+    lastPresetName = proc.presets.getCurrentName();
+}
+
+void MainView::openSaveOverlay()
+{
+    juce::Component::SafePointer<MainView> safe (this);
+    saveOverlay = std::make_unique<SaveOverlay> (
+        [safe] (const juce::String& name)
+        {
+            if (safe == nullptr)
+                return;
+            if (safe->proc.presets.saveUser (name))
+            {
+                safe->refreshPresetBox();
+                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });
+            }
+        },
+        [safe] { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); }); });
+    addAndMakeVisible (*saveOverlay);
+    saveOverlay->setBounds (getLocalBounds());
+    saveOverlay->focus();
+}
+
+void MainView::closeSaveOverlay() { saveOverlay.reset(); }
+
+juce::String MainView::hintFor (juce::Component* c) const
+{
+    for (auto* x = c; x != nullptr && x != this; x = x->getParentComponent())
+    {
+        if (x == &plot)
+            return plot.getHint();
+        const auto& props = x->getProperties();
+        if (props.contains ("hint"))
+            return props["hint"].toString();
+    }
+    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다   초록 = Transient(순간적인 소리)   파랑 = Tonal(지속되는 소리)");
+}
+
+void MainView::timerCallback()
+{
+    // audio arrives in bursts: move the displays only on new blocks, keep them between bursts,
+    // let them fall once nothing has arrived for a while
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const auto blocks = proc.blockCount.load();
+    const bool fresh = blocks != lastBlocks;
+    lastBlocks = blocks;
+    if (fresh)
+        lastFreshMs = now;
+    const bool stale = now - lastFreshMs >= 250.0;
+    const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
+    if (fresh || stale)
+        lastTickMs = now;
+
+    plot.tick (fresh, fresh || stale ? dt : 0.0f);
+    master.tick (fresh, stale || fresh ? dt : 0.0f, now);
+    bands.refresh();
+    master.refresh();
+
+    if (bands.getWantedHeight() != lastBandHeight || gdPanel.isVisible() != proc.uiGdOpen)
+        resized();
+
+    undoButton.setEnabled (proc.undoManager.canUndo());
+    redoButton.setEnabled (proc.undoManager.canRedo());
+    const auto& p = pal();
+    const int slot = proc.getActiveSlot();
+    aButton.setColour (juce::TextButton::buttonColourId, slot == 0 ? p.buttonOn : p.field);
+    bButton.setColour (juce::TextButton::buttonColourId, slot == 1 ? p.buttonOn : p.field);
+
+    if (proc.presets.getCurrentIndex() != lastPresetIndex || proc.presets.getCurrentName() != lastPresetName)
+        refreshPresetBox();
+
+    const int lat = proc.getLatencySamples();
+    const double sr = proc.getSampleRate();
+    if (Registry::get().isTrackingBypassed())
+        latencyLabel.setText ("Tracking Bypass  -  Latency 0");
+    else
+        latencyLabel.setText ("Latency " + juce::String (lat) + " smp" + (sr > 0.0 ? " (" + juce::String (1000.0 * lat / sr, 1) + " ms)" : juce::String()));
+
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr));
+}
+
+void MainView::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    g.fillAll (p.bg);
+    auto top = getLocalBounds().removeFromTop (40);
+    g.setColour (p.bar);
+    g.fillRect (top);
+    g.setColour (p.line);
+    g.drawHorizontalLine (top.getBottom() - 1, 0.0f, (float) getWidth());
+    if (titleArea.getWidth() > 96)
+    {
+        g.setFont (uiFont (22.0f, true));
+        g.setColour (p.title);
+        g.drawText (juce::String (JucePlugin_Name).toUpperCase(), titleArea, juce::Justification::centred, false);
+    }
+    auto bottom = getLocalBounds().removeFromBottom (28 + 36);
+    g.setColour (p.bar);
+    g.fillRect (bottom);
+    g.setColour (p.line);
+    g.drawHorizontalLine (bottom.getY(), 0.0f, (float) getWidth());
+    g.drawHorizontalLine (bottom.getY() + 36, 0.0f, (float) getWidth());
+}
+
+void MainView::resized()
+{
+    auto r = getLocalBounds();
+
+    auto top = r.removeFromTop (40).reduced (8, 6);
+    presetBox.setBounds (top.removeFromLeft (juce::jlimit (170, 250, getWidth() / 5)));
+    top.removeFromLeft (4);
+    prevButton.setBounds (top.removeFromLeft (26));
+    top.removeFromLeft (2);
+    nextButton.setBounds (top.removeFromLeft (26));
+    top.removeFromLeft (4);
+    saveButton.setBounds (top.removeFromLeft (52));
+    top.removeFromLeft (12);
+    undoButton.setBounds (top.removeFromLeft (54));
+    top.removeFromLeft (4);
+    redoButton.setBounds (top.removeFromLeft (54));
+    top.removeFromLeft (12);
+    aButton.setBounds (top.removeFromLeft (30));
+    top.removeFromLeft (2);
+    bButton.setBounds (top.removeFromLeft (30));
+    top.removeFromLeft (4);
+    copyButton.setBounds (top.removeFromLeft (52));
+    gearButton.setBounds (top.removeFromRight (30));
+    top.removeFromRight (10);
+    zoomMenu.setBounds (top.removeFromRight (22));
+    top.removeFromRight (1);
+    zoomButton.setBounds (top.removeFromRight (54));
+    top.removeFromRight (10);
+    maskButton.setBounds (top.removeFromRight (78));
+    top.removeFromRight (10);
+    analyzerMenu.setBounds (top.removeFromRight (22));
+    top.removeFromRight (1);
+    analyzerButton.setBounds (top.removeFromRight (80));
+    titleArea = juce::Rectangle<int> (copyButton.getRight() + 8, 0, juce::jmax (0, analyzerButton.getX() - 16 - copyButton.getRight()), 40);
+
+    auto hint = r.removeFromBottom (28).reduced (10, 4);
+    latencyLabel.setBounds (hint.removeFromRight (230));
+    hintLabel.setBounds (hint);
+
+    auto split = r.removeFromBottom (36).reduced (10, 5);
+    splitLabel.setBounds (split.removeFromLeft (48));
+    sourceLabel.setBounds (split.removeFromLeft (54));
+    split.removeFromLeft (6);
+    sourceButton.setBounds (split.removeFromLeft (150));
+    split.removeFromLeft (4);
+    lockButton.setBounds (split.removeFromLeft (48));
+    const int fw = 62;
+    auto field = [&split, fw] (TextLabel& l, ValueField& f, int lw)
+    {
+        l.setBounds (split.removeFromLeft (lw));
+        split.removeFromLeft (6);
+        f.setBounds (split.removeFromLeft (fw));
+    };
+    field (sepLabel, sepField, 152);
+    field (decayLabel, decayField, 122);
+    field (smoothLabel, smoothField, 92);
+
+    master.setBounds (r.removeFromRight (204));
+    lastBandHeight = bands.getWantedHeight();
+    bands.setBounds (r.removeFromBottom (lastBandHeight));
+    plot.setBounds (r.reduced (4, 2));
+
+    gdPanel.setVisible (proc.uiGdOpen);
+    if (proc.uiGdOpen)
+    {
+        gdPanel.setBounds (master.getX() - GlobalDynPanel::kWidth - 4,
+                           juce::jmax (44, master.getBottom() - GlobalDynPanel::kHeight - 60), GlobalDynPanel::kWidth, GlobalDynPanel::kHeight);
+        gdPanel.toFront (false);
+    }
+    if (saveOverlay != nullptr)
+        saveOverlay->setBounds (getLocalBounds());
+}
+
+//==============================================================================
+FxAudioProcessorEditor::FxAudioProcessorEditor (FxAudioProcessor& p)
+    : AudioProcessorEditor (p), proc (p), view (p)
+{
+    setLookAndFeel (&lnf);
+    addAndMakeVisible (view);
+    view.onScaleChanged = [this] (float s) { applyScale (s); };
+    setResizable (true, true);
+    applyScale (theme->getScale());
+}
+
+FxAudioProcessorEditor::~FxAudioProcessorEditor()
+{
+    view.onScaleChanged = nullptr;
+    setLookAndFeel (nullptr);
+}
+
+void FxAudioProcessorEditor::applyScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    const int w = juce::jlimit (kMinW, kMaxW, proc.uiWidth), h = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
+    setResizeLimits (juce::roundToInt (kMinW * scale), juce::roundToInt (kMinH * scale), juce::roundToInt (kMaxW * scale), juce::roundToInt (kMaxH * scale));
+    view.setTransform (juce::AffineTransform::scale (scale));
+    setSize (juce::roundToInt ((float) w * scale), juce::roundToInt ((float) h * scale));
+    resized();
+}
+
+void FxAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().bg); }
+
+void FxAudioProcessorEditor::resized()
+{
+    const int w = juce::roundToInt ((float) getWidth() / scale), h = juce::roundToInt ((float) getHeight() / scale);
+    proc.uiWidth = w;
+    proc.uiHeight = h;
+    view.setBounds (0, 0, w, h);
+}

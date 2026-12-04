@@ -1,0 +1,71 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace fx
+{
+
+enum class ThemeId { Dark = 0, Sakura = 1 };
+
+/** Every colour the editor draws with; one instance per theme. */
+struct Palette
+{
+    bool light = false;
+
+    juce::Colour bg;                   // display and knob row
+    juce::Colour bar;                  // top and bottom bars
+    juce::Colour field;                // value boxes, buttons, combo boxes
+    juce::Colour line;                 // outlines, separators, grid
+    juce::Colour text, textDim;
+    juce::Colour title;                // the plug-in name
+    juce::Colour accent;               // knob arcs, Link slider fill
+    juce::Colour accentText;           // small text in the accent colour (Auto Gain readout)
+    juce::Colour knobTrack, knobTop, knobBottom, knobRim, knobPointer, knobShadow;
+    juce::Colour sliderThumb, sliderThumbRim;
+    juce::Colour buttonOn, buttonOnText, bypassOn;
+    juce::Colour popupBg, popupHighlight, popupHighlightText, editorBg;
+    juce::Colour thresh, threshText;
+    juce::Colour reduction, reductionText;
+    juce::Colour curve, sensCurve, spectrumTop, spectrumBottom;
+    juce::Colour nodeRing, nodeOutline;
+    juce::Colour readoutBg, readoutLine;
+    juce::Colour meterWell, meterLow, meterHigh, meterClip;
+    juce::Colour overlayVeil, overlayBox;
+    juce::Colour nodes[6];
+    juce::Colour transient, tonal, both;        // the two streams and "same for both"
+    juce::Colour mask, maskLine;                // masking detection
+    juce::Colour assign[4];                     // curves of bands assigned to Left, Right, Mid, Side
+    juce::Colour gainChange;                    // dynamics gain-change meters
+
+    juce::Colour node (int i) const noexcept { return nodes[(i % 6 + 6) % 6]; }
+};
+
+const Palette& paletteFor (ThemeId) noexcept;
+const char* themeName (ThemeId) noexcept;
+
+/** The theme in effect for every editor in this process (message thread). */
+ThemeId currentTheme() noexcept;
+const Palette& pal() noexcept;
+
+/** The saved theme choice, shared by all open editors through juce::SharedResourcePointer.
+    The first editor to open loads the choice; setTheme() applies it to every open editor and saves it
+    (Windows: %APPDATA%\<Name>\<Name>.settings, macOS: ~/Library/Application Support/<Name>/<Name>.settings). */
+class ThemeManager : public juce::ChangeBroadcaster
+{
+public:
+    ThemeManager();
+
+    void setTheme (ThemeId);
+    void setScale (float);                 // UI scale, 0.75 .. 2
+    float getScale() const noexcept { return scale; }
+
+    static ThemeId loadSaved();        // Sakura unless Dark was picked
+    static juce::File getSettingsFile();
+    static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
+
+private:
+    float scale = 1.0f;
+    JUCE_DECLARE_NON_COPYABLE (ThemeManager)
+};
+
+} // namespace fx

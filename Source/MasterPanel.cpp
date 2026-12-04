@@ -1,0 +1,325 @@
+#include "MasterPanel.h"
+
+namespace fx
+{
+
+GlobalDynPanel::GlobalDynPanel (FxAudioProcessor& p)
+    : routing (p.apvts, pid::gdPre), key (p.apvts, pid::gdKey),
+      thresh (p.apvts, pid::gd ("th", kT), pid::gd ("th", kN)),
+      knee (p.apvts, pid::gd ("kn", kT), pid::gd ("kn", kN)),
+      ratio (p.apvts, pid::gd ("ra", kT), pid::gd ("ra", kN)),
+      attack (p.apvts, pid::gd ("at", kT), pid::gd ("at", kN)),
+      release (p.apvts, pid::gd ("rl", kT), pid::gd ("rl", kN))
+{
+    setHint (routing, ko (u8"Pre / Post — 글로벌 다이내믹스를 모든 밴드 앞(Pre) 또는 뒤(Post)에 적용"));
+    setHint (key, ko (u8"Key — Split: 각자 자기 신호 / All: 나누기 전 신호 / External: 사이드체인 입력"));
+    for (auto* c : std::initializer_list<juce::Component*> { &routing, &key, &thresh, &knee, &ratio, &attack, &release })
+        addAndMakeVisible (*c);
+    for (auto* pf : { &thresh, &knee, &ratio, &attack, &release })
+        pf->setCompact (true);
+    thresh.describe (ko (u8"Global Thresh — 이 레벨 위의 신호에 작동 (−90…0 dB)"));
+    knee.describe (ko (u8"Knee — 0 dB: 바로 꺾임, 값을 키우면 Thresh 주변에서 부드럽게"));
+    ratio.describe (ko (u8"Ratio — 1:1…20:1"));
+    attack.describe (ko (u8"Attack — Auto 또는 0.5…500 ms"));
+    release.describe (ko (u8"Release — Auto 또는 5 ms…5 s"));
+    setHint (*this, ko (u8"Global Dynamics 상세 — Thresh 위의 신호를 Range 한도까지 압축(−)·확장(+). Attack/Release의 Auto는 사용법 참고"));
+}
+
+void GlobalDynPanel::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (p.popupBg);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (p.accent.withAlpha (0.7f));
+    g.drawRoundedRectangle (r, 5.0f, 1.2f);
+    g.setColour (p.text);
+    g.setFont (uiFont (13.5f, true));
+    g.drawText ("GLOBAL DYNAMICS", juce::Rectangle<int> (12, 6, getWidth() - 24, 20), juce::Justification::centredLeft, false);
+    g.setFont (uiFont (12.5f, true));
+    g.setColour (p.textDim);
+    int y = 30;
+    for (auto* n : { "ROUTING", "KEY", "THRESH", "KNEE", "RATIO", "ATTACK", "RELEASE" })
+    {
+        g.drawText (n, juce::Rectangle<int> (12, y, 70, 28), juce::Justification::centredLeft, false);
+        y += 28;
+    }
+}
+
+void GlobalDynPanel::resized()
+{
+    int y = 30;
+    for (auto* c : std::initializer_list<juce::Component*> { &routing, &key, &thresh, &knee, &ratio, &attack, &release })
+    {
+        c->setBounds (juce::Rectangle<int> (86, y, getWidth() - 98, 28).reduced (0, 3));
+        y += 28;
+    }
+}
+
+//==============================================================================
+MasterPanel::MasterPanel (FxAudioProcessor& p)
+    : output (p.apvts, pid::outT, pid::outN),
+      range (p.apvts, pid::gd ("r", kT), pid::gd ("r", kN)),
+      pan (p.apvts, pid::mpT, pid::mpN),
+      scale (p.apvts, pid::sclT, pid::sclN),
+      phase (p.apvts, pid::phase, juce::String::fromUTF8 (u8"Ø Phase")),
+      bypass (p.apvts, pid::bypass, "Plug-in"),
+      eqBypass (p.apvts, pid::eqbyp, "EQ"),
+      proc (p)
+{
+    pSolo = proc.apvts.getParameter (pid::solo);
+    pGdOn = proc.apvts.getParameter (pid::gdOn);
+    pGdR[0] = proc.apvts.getParameter (pid::gd ("r", kT));
+    pGdR[1] = proc.apvts.getParameter (pid::gd ("r", kN));
+    pMpMode = proc.apvts.getParameter (pid::mpmode);
+    pTrk = proc.apvts.getParameter (pid::trkbyp);
+
+    soloT.onClick = [this] { setPlainGesture (pSolo, juce::roundToInt (plainValue (pSolo)) == 1 ? 0.0f : 1.0f); };
+    soloN.onClick = [this] { setPlainGesture (pSolo, juce::roundToInt (plainValue (pSolo)) == 2 ? 0.0f : 2.0f); };
+    gdButton.onClick = [this]
+    {
+        juce::Component::SafePointer<MasterPanel> safe (this);
+        createGdMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gdButton),
+                                      [safe] (int r) { if (safe != nullptr) safe->gdMenuChosen (r); });
+    };
+    gdPopout.setButtonText (juce::String::fromUTF8 (u8"«"));
+    gdPopout.onClick = [this] { if (onGdPopout) onGdPopout(); };
+    panModeButton.onClick = [this] { setPlainGesture (pMpMode, plainValue (pMpMode) > 0.5f ? 0.0f : 1.0f); };
+    tracking.onClick = [this] { proc.setTrackingBypass (pTrk->getValue() < 0.5f); };
+    // moving Range off "-" switches the global dynamics on
+    range.onUserChange = [this]
+    {
+        if (juce::roundToInt (plainValue (pGdOn)) == TriOff && (std::abs (plainValue (pGdR[0])) > 0.05f || std::abs (plainValue (pGdR[1])) > 0.05f))
+            setPlainGesture (pGdOn, (float) TriBoth);
+    };
+    for (auto* pf : { &output, &range, &pan, &scale })
+        pf->setCompact (true);
+
+    setHint (soloT, ko (u8"Solo Transient — EQ와 마스터를 거친 Transient만 듣기 (Split을 맞출 때 유용)"));
+    setHint (soloN, ko (u8"Solo Tonal — EQ와 마스터를 거친 Tonal만 듣기"));
+    setHint (gdButton, ko (u8"Global Dynamics — Transient / Both / Tonal 중 어디에 걸지, 또는 Off"));
+    setHint (gdPopout, ko (u8"Global Dynamics 상세(Pre/Post, Key, Thresh, Knee, Ratio, Attack, Release) 열기·닫기"));
+    setHint (panModeButton, ko (u8"PAN ↔ M/S 전환 — PAN: 스트림 전체의 좌우 밸런스 / M/S: 스트림 전체의 스테레오 폭 (스테레오 트랙에서만)"));
+    setHint (phase, ko (u8"Phase Invert — 출력 위상 반전"));
+    setHint (bypass, ko (u8"Plug-in Bypass — 전체 바이패스 (레이턴시는 유지되어 켜고 꺼도 타이밍이 밀리지 않음)"));
+    setHint (eqBypass, ko (u8"EQ Bypass — 밴드만 끄고 마스터(출력·글로벌 다이내믹스·팬)는 유지"));
+    setHint (tracking, ko (u8"Tracking Bypass — 이 프로젝트의 모든 Futaba를 한 번에 바이패스하고 레이턴시를 0으로 (녹음·오버더빙용). 다시 누르면 전부 복귀"));
+    output.describe (ko (u8"Output — EQ 뒤 출력 게인 (−30…+30 dB)"));
+    range.describe (ko (u8"Global Dynamics Range — 압축(−)/확장(+) 한도, '-'에서 움직이면 켜짐"));
+    pan.describe (ko (u8"Pan / M/S — 스트림 전체의 좌우 밸런스 또는 폭 (L100 = 왼쪽·Mid만, R100 = 오른쪽·Side만)"));
+    scale.describe (ko (u8"Scale — EQ 곡선(게인·Range) 배율, 100 % = 그대로"));
+
+    for (auto* c : std::initializer_list<juce::Component*> { &soloT, &soloN, &gdButton, &gdPopout, &panModeButton, &output, &range, &pan, &scale,
+                                                              &phase, &bypass, &eqBypass, &tracking })
+        addAndMakeVisible (*c);
+}
+
+juce::PopupMenu MasterPanel::createGdMenu() const
+{
+    const int d = juce::roundToInt (plainValue (pGdOn));
+    juce::PopupMenu m;
+    m.addItem (1, "Global Dynamics Off", true, d == TriOff);
+    m.addItem (2, "Transient", true, d == TriTransient);
+    m.addItem (3, "Both", true, d == TriBoth);
+    m.addItem (4, "Tonal", true, d == TriTonal);
+    return m;
+}
+
+void MasterPanel::gdMenuChosen (int r)
+{
+    if (r >= 1)
+        setPlainGesture (pGdOn, (float) (r - 1));
+}
+
+void MasterPanel::mouseDown (const juce::MouseEvent& e)
+{
+    for (int s = 0; s < 2; ++s)
+        if (clipBox[s].expanded (4).contains (e.getPosition()))
+        {
+            clipped[s] = false;
+            proc.engine.clip[s].store (false);
+            repaint();
+        }
+}
+
+void MasterPanel::tick (bool fresh, float dt, double now)
+{
+    if (! fresh && dt <= 0.0f)
+        return;
+    for (int s = 0; s < 2; ++s)
+    {
+        const float db = fresh ? juce::Decibels::gainToDecibels (proc.engine.peak[s].exchange (0.0f), -100.0f) : -100.0f;
+        level[s] = juce::jmax (db, level[s] - 24.0f * dt);
+        if (db >= hold[s] || now > holdUntil[s])
+        {
+            hold[s] = juce::jmax (db, level[s]);
+            holdUntil[s] = now + 1500.0;
+        }
+        const float r = fresh ? juce::Decibels::gainToDecibels (proc.engine.rms[s].load(), -100.0f) : -100.0f;
+        rmsDb[s] = fresh ? r : juce::jmax (-100.0f, rmsDb[s] - 24.0f * dt);
+        gdDb[s] = fresh ? proc.engine.gdGainDb[s].load() : 0.0f;
+        if (proc.engine.clip[s].load())
+            clipped[s] = true;
+    }
+    repaint (meterArea.expanded (0, 26));
+}
+
+void MasterPanel::refresh()
+{
+    const auto& p = pal();
+    const int solo = juce::roundToInt (plainValue (pSolo));
+    soloT.setColour (juce::TextButton::buttonColourId, solo == 1 ? p.field.interpolatedWith (p.transient, 0.45f) : p.field);
+    soloN.setColour (juce::TextButton::buttonColourId, solo == 2 ? p.field.interpolatedWith (p.tonal, 0.45f) : p.field);
+    const int gd = juce::roundToInt (plainValue (pGdOn));
+    const auto gc = gd == TriTransient ? p.transient : gd == TriTonal ? p.tonal : p.both;
+    gdButton.setColour (juce::TextButton::buttonColourId, gd != TriOff ? p.field.interpolatedWith (gc, p.light ? 0.38f : 0.5f) : p.field);
+    range.setDimmed (gd == TriOff);
+    const bool stereo = proc.isStereo();
+    const bool ms = plainValue (pMpMode) > 0.5f;
+    panModeButton.setButtonText (ms ? "M/S" : "PAN");
+    panModeButton.setEnabled (stereo);
+    pan.setEnabled (stereo);
+    pan.setDimmed (! stereo);
+    const bool trk = pTrk->getValue() > 0.5f;
+    tracking.setColour (juce::TextButton::buttonColourId, trk ? p.bypassOn : p.field);
+    tracking.setColour (juce::TextButton::textColourOffId, trk ? (p.light ? p.buttonOnText : juce::Colours::white) : p.text);
+    bypass.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);
+    eqBypass.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);
+    gdPopout.setButtonText (juce::String::fromUTF8 (proc.uiGdOpen ? u8"»" : u8"«"));
+}
+
+void MasterPanel::resized()
+{
+    auto r = getLocalBounds().reduced (8, 6);
+    const int rowH = 28, labelW = 52;
+    auto bottom = r.removeFromBottom (rowH * 8 + 10);
+    r.removeFromTop (40);        // stream names + peak readouts
+    r.removeFromTop (12);        // clip indicators
+    meterArea = r.withTrimmedBottom (6);
+    {
+        const int mw = juce::jmin (36, (meterArea.getWidth() - 60) / 2);
+        const int cx = meterArea.getCentreX();
+        clipBox[0] = { cx - 16 - mw, meterArea.getY() - 11, mw, 8 };
+        clipBox[1] = { cx + 16, meterArea.getY() - 11, mw, 8 };
+    }
+    for (int i = 0; i < 8; ++i)
+        rows[i] = bottom.removeFromTop (i == 6 ? rowH + 6 : rowH).reduced (0, 3);
+
+    auto solo = rows[0];
+    soloT.setBounds (solo.removeFromLeft (solo.getWidth() / 2 - 2));
+    solo.removeFromLeft (4);
+    soloN.setBounds (solo);
+    output.setBounds (rows[1].withTrimmedLeft (labelW));
+    {
+        auto rr = rows[2];
+        rr.removeFromLeft (labelW - 26);
+        gdButton.setBounds (rr.removeFromLeft (24));
+        rr.removeFromLeft (2);
+        gdPopout.setBounds (rr.removeFromRight (20));
+        rr.removeFromRight (2);
+        range.setBounds (rr);
+    }
+    {
+        auto pr = rows[3];
+        panModeButton.setBounds (pr.removeFromLeft (labelW - 6));
+        pr.removeFromLeft (6);
+        pan.setBounds (pr);
+    }
+    scale.setBounds (rows[4].withTrimmedLeft (labelW));
+    phase.setBounds (rows[5].withTrimmedLeft (labelW));
+    {
+        auto br = rows[6].withTrimmedTop (6).withTrimmedLeft (labelW);
+        bypass.setBounds (br.removeFromLeft (br.getWidth() * 3 / 5 - 2));
+        br.removeFromLeft (4);
+        eqBypass.setBounds (br);
+    }
+    tracking.setBounds (rows[7]);
+}
+
+void MasterPanel::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    g.fillAll (p.bar);
+    g.setColour (p.line);
+    g.drawVerticalLine (0, 0.0f, (float) getHeight());
+
+    // row names
+    g.setFont (uiFont (12.5f, true));
+    g.setColour (p.textDim);
+    g.drawText ("OUTPUT", rows[1].withWidth (50), juce::Justification::centredLeft, false);
+    g.drawText ("RNG", rows[2].withWidth (24), juce::Justification::centredLeft, false);
+    g.drawText ("SCALE", rows[4].withWidth (50), juce::Justification::centredLeft, false);
+    g.drawText ("BYPASS", rows[6].withTrimmedTop (6).withWidth (50), juce::Justification::centredLeft, false);
+    g.setColour (p.line);
+    g.drawHorizontalLine (rows[6].getY() + 1, 8.0f, (float) getWidth() - 8.0f);
+
+    // meters
+    const int mw = clipBox[0].getWidth();
+    auto mapY = [this] (float db) { return (float) meterArea.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * (float) meterArea.getHeight(); };
+    const int gd = juce::roundToInt (plainValue (pGdOn));
+    g.setFont (uiFont (11.5f));
+    for (float db : { 0.0f, -12.0f, -24.0f, -36.0f, -48.0f })
+    {
+        const float y = mapY (db);
+        g.setColour (p.textDim);
+        g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> ((float) meterArea.getCentreX() - 15.0f, y - 7.0f, 30.0f, 14.0f),
+                    juce::Justification::centred, false);
+    }
+    for (int s = 0; s < 2; ++s)
+    {
+        const auto col = s == kT ? p.transient : p.tonal;
+        const juce::Rectangle<float> bar ((float) clipBox[s].getX(), (float) meterArea.getY(), (float) mw, (float) meterArea.getHeight());
+        g.setColour (p.meterWell);
+        g.fillRect (bar);
+        g.setColour (col.withAlpha (0.45f));                 // peak: the darker bar
+        g.fillRect (bar.withTop (mapY (level[s])));
+        g.setColour (col);                                    // RMS: the solid bar inside it
+        g.fillRect (bar.withTop (mapY (rmsDb[s])).reduced ((float) mw * 0.22f, 0.0f));
+        if (hold[s] > -60.0f)
+        {
+            g.setColour (p.light ? col.darker (0.4f) : col.brighter (0.6f));
+            g.fillRect (juce::Rectangle<float> (bar.getX(), mapY (hold[s]) - 1.0f, bar.getWidth(), 2.0f));
+        }
+        g.setColour (p.line);
+        g.drawRect (bar, 1.0f);
+        g.setColour (p.textDim.withAlpha (0.6f));
+        g.drawHorizontalLine (juce::roundToInt (mapY (0.0f)), bar.getX(), bar.getRight());
+
+        // clip indicator (stays until clicked)
+        g.setColour (clipped[s] ? p.meterClip : p.meterWell);
+        g.fillRect (clipBox[s]);
+        g.setColour (p.line);
+        g.drawRect (clipBox[s]);
+
+        // global dynamics: gain change (amber, from the 0 dB mark) and the range limit, outside the level meter
+        const bool gdOn = gd == TriBoth || (gd == TriTransient && s == kT) || (gd == TriTonal && s == kN);
+        if (gdOn)
+        {
+            const float x = s == kT ? bar.getX() - 11.0f : bar.getRight() + 4.0f;
+            const juce::Rectangle<float> well (x, bar.getY(), 7.0f, bar.getHeight());
+            g.setColour (p.meterWell);
+            g.fillRect (well);
+            const float mid = well.getCentreY(), half = well.getHeight() * 0.5f;
+            const float lim = plainValue (pGdR[s]);
+            auto yFor = [mid, half] (float db) { return mid - juce::jlimit (-1.0f, 1.0f, db / 30.0f) * half; };
+            g.setColour (p.gainChange);
+            const float y = yFor (gdDb[s]);
+            g.fillRect (juce::Rectangle<float> (x, juce::jmin (y, mid), 7.0f, std::abs (y - mid)));
+            g.setColour (p.text);
+            g.fillRect (juce::Rectangle<float> (x - 1.0f, yFor (lim) - 1.0f, 9.0f, 2.0f));
+            g.setColour (p.textDim);
+            g.drawHorizontalLine (juce::roundToInt (mid), x, x + 7.0f);
+        }
+
+        // name + peak hold
+        const juce::Rectangle<int> head (s == kT ? 4 : getWidth() / 2, 6, getWidth() / 2 - 4, 18);
+        g.setFont (uiFont (13.0f, true));
+        g.setColour (p.light ? col.darker (0.25f) : col);
+        g.drawText (s == kT ? "TRANSIENT" : "TONAL", head, juce::Justification::centred, false);
+        g.setFont (uiFont (12.5f));
+        g.setColour (hold[s] > 0.0f ? p.meterClip : p.text);
+        g.drawText (hold[s] <= -99.0f ? juce::String ("-inf") : juce::String (hold[s], 1), head.translated (0, 18), juce::Justification::centred, false);
+    }
+}
+
+} // namespace fx

@@ -1,0 +1,123 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # publish release assets on version tags
+
+jobs:
+  mac:
+    # Intel runner (the arm64 pool is capacity-constrained). The build is universal (arm64 + x86_64);
+    # the tests run the x86_64 slice.
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (measurements)
+        run: python -m pip install numpy scipy soundfile
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -S . -B build -G Xcode
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Install plug-ins for the tests
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+          cp -R build/Futaba_artefacts/Release/AU/Futaba.component ~/Library/Audio/Plug-Ins/Components/
+          cp -R build/Futaba_artefacts/Release/VST3/Futaba.vst3 ~/Library/Audio/Plug-Ins/VST3/
+          killall -9 AudioComponentRegistrar || true
+          sleep 2
+          lipo -info build/Futaba_artefacts/Release/VST3/Futaba.vst3/Contents/MacOS/Futaba
+
+      - name: Apple Audio Unit validation (auval)
+        run: auval -v aufx Ftb1 Rply
+
+      - name: Measurements, VST3 (null, split, EQ, dynamics, panning, tracking bypass, masking, state, robustness, speed)
+        run: python tests/check.py build/TestHost_artefacts/Release/TestHost build/Futaba_artefacts/Release/VST3/Futaba.vst3 work_vst3
+
+      - name: Measurements, AU
+        run: python tests/check.py build/TestHost_artefacts/Release/TestHost ~/Library/Audio/Plug-Ins/Components/Futaba.component work_au
+
+      - name: UI snapshot and interaction test
+        continue-on-error: true
+        run: build/UiShot_artefacts/Release/UiShot ui_mac
+
+      - name: Package
+        run: |
+          mkdir -p dist/Futaba-mac
+          cp -R build/Futaba_artefacts/Release/VST3/Futaba.vst3 build/Futaba_artefacts/Release/AU/Futaba.component dist/Futaba-mac/
+          codesign --force --deep --sign - dist/Futaba-mac/Futaba.vst3
+          codesign --force --deep --sign - dist/Futaba-mac/Futaba.component
+          cp packaging/mac/install.command packaging/mac/uninstall.command packaging/mac/*.txt dist/Futaba-mac/
+          chmod +x dist/Futaba-mac/*.command
+          cd dist && ditto -c -k --sequesterRsrc --keepParent Futaba-mac Futaba-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Futaba-mac
+          path: dist/Futaba-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-mac
+          path: ui_mac_*.png
+          if-no-files-found: ignore
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Futaba-mac.zip
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (measurements)
+        run: python -m pip install numpy scipy soundfile
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Measurements, VST3
+        run: python tests/check.py build/TestHost_artefacts/Release/TestHost.exe build/Futaba_artefacts/Release/VST3/Futaba.vst3 work_vst3
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Futaba-windows | Out-Null
+          Copy-Item -Recurse build/Futaba_artefacts/Release/VST3/Futaba.vst3 dist/Futaba-windows/
+          Copy-Item packaging/windows/* dist/Futaba-windows/
+          Compress-Archive -Path dist/Futaba-windows -DestinationPath dist/Futaba-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Futaba-windows
+          path: dist/Futaba-windows.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Futaba-windows.zip

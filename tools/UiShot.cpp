@@ -1,6 +1,6 @@
 // Renders the real editor (same sources as the plug-in) to PNG while feeding audio to two instances, and runs
 // interaction tests on it, so the GUI can be checked without a DAW.
-// usage: UiShot out_prefix
+// usage: UiShot out_prefix [settle ms]
 // Settings and presets go to a temporary folder; the user's real files are never touched.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -78,7 +78,7 @@ static AudioBuffer<float> makePad (double sr, double seconds)
 int main (int argc, char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
-    if (argc < 2) { say ("usage: UiShot out_prefix"); return 1; }
+    if (argc < 2) { say ("usage: UiShot out_prefix [settle ms]"); return 1; }
     const String prefix (argv[1]);
 
     say ("real settings file (not touched): " + ThemeManager::getSettingsFile().getFullPathName());
@@ -129,7 +129,10 @@ int main (int argc, char* argv[])
             MessageManager::getInstance()->runDispatchLoopUntil (block * 1000 / (int) sr);
         }
     };
-    auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (60); view.runTimerNow(); };
+    // how long the message loop runs after each action; "UiShot prefix 1" squeezes it to show that nothing
+    // depends on timers having had time to fire (a slow or busy machine)
+    const int settleMs = argc > 2 ? jmax (1, String (argv[2]).getIntValue()) : 60;
+    auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (settleMs); view.runTimerNow(); };
     auto param = [&] (const String& id) { return procA->apvts.getParameter (id); };
     auto setP = [&] (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
     auto get = [&] (const String& id) { auto* p = param (id); return p->convertFrom0to1 (p->getValue()); };
@@ -161,19 +164,23 @@ int main (int argc, char* argv[])
     auto dragOn = [&] (Component& c, Point<float> a, Point<float> b, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier),
                        std::function<void()> during = nullptr)
     {
-        procA->undoManager.beginNewTransaction();
+        // the events go straight to the component; the editor's own mouse listener is called the way the
+        // real event would reach it
+        view.mouseDown (mk (c, a, a, 1, false, mods));
         c.mouseDown (mk (c, a, a, 1, false, mods));
         for (int s = 1; s <= 8; ++s)
             c.mouseDrag (mk (c, a + (b - a) * ((float) s / 8.0f), a, 1, true, mods));
         if (during) during();
         c.mouseUp (mk (c, b, a, 1, true, mods));
+        view.mouseUp (mk (c, b, a, 1, true, mods));
         settle();
     };
     auto clickOn = [&] (Component& c, Point<float> a, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier))
     {
-        procA->undoManager.beginNewTransaction();
+        view.mouseDown (mk (c, a, a, 1, false, mods));
         c.mouseDown (mk (c, a, a, 1, false, mods));
         c.mouseUp (mk (c, a, a, 1, false, mods));
+        view.mouseUp (mk (c, a, a, 1, false, mods));
         settle();
     };
     auto press = [&] (Button& b) { b.triggerClick(); settle(); };
@@ -277,16 +284,41 @@ int main (int argc, char* argv[])
         check1 ("  one handle again", ! plot.isSplit (1));
     }
     {
-        procA->undoManager.beginNewTransaction();
-        const float before = get (bp (1, "gT"));
+        // Undo / Redo through the editor's buttons, right after the edits with no time for any timer in between:
+        // one drag = one step, and the step before it (the join) is a step of its own
+        const float joined = get (bp (1, "gT"));
         dragOn (plot, plot.handlePos (1, kT), plot.handlePos (1, kT) + Point<float> (0.0f, 30.0f));
-        check1 ("drag changed the gain", std::abs (get (bp (1, "gT")) - before) > 0.5f);
-        procA->undoManager.undo();
+        const float dragged = get (bp (1, "gT"));
+        check1 ("drag changed the gain", std::abs (dragged - joined) > 0.5f);
+        view.runTimerNow();
+        check1 ("Undo button enabled straight after the drag", view.undoButton.isEnabled());
+        view.undoButton.onClick();
+        check ("Undo puts the gain back", get (bp (1, "gT")), joined, 0.001f);
+        check ("  the Tonal gain too (the handle moved both)", get (bp (1, "gN")), joined, 0.001f);
+        check1 ("  the step before it (the join) is untouched: still one handle", ! plot.isSplit (1));
+        view.redoButton.onClick();
+        check ("Redo applies the drag again", get (bp (1, "gT")), dragged, 0.001f);
+        check ("  Tonal too", get (bp (1, "gN")), dragged, 0.001f);
+        // two drags, two steps
+        dragOn (plot, plot.handlePos (1, kT), plot.handlePos (1, kT) + Point<float> (0.0f, -20.0f));
+        const float second = get (bp (1, "gT"));
+        view.undoButton.onClick();
+        check ("second drag, Undo once: back to after the first drag", get (bp (1, "gT")), dragged, 0.001f);
+        view.undoButton.onClick();
+        check ("Undo twice: back to before the first drag", get (bp (1, "gT")), joined, 0.001f);
+        view.redoButton.onClick();
+        view.redoButton.onClick();
+        check ("Redo twice: both drags back", get (bp (1, "gT")), second, 0.001f);
+        // a typed value and a menu choice are steps as well
+        auto& f2 = view.bands.getColumn (1).gain->t;
+        const float beforeType = get (bp (1, "gT"));
+        f2.commitText ("-9");
+        view.undoButton.onClick();
+        check ("typed value, Undo", get (bp (1, "gT")), beforeType, 0.001f);
+        view.redoButton.onClick();
+        check ("typed value, Redo", get (bp (1, "gT")), -9.0f, 0.001f);
+        view.undoButton.onClick();
         settle();
-        check ("Undo puts it back", get (bp (1, "gT")), before, 0.01f);
-        procA->undoManager.redo();
-        settle();
-        check1 ("Redo applies it again", std::abs (get (bp (1, "gT")) - before) > 0.5f);
     }
 
     // right-click menu

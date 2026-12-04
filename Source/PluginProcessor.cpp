@@ -370,6 +370,32 @@ void FxAudioProcessor::writeDiagnostics()
 }
 
 //==============================================================================
+void FxAudioProcessor::flushEdits()
+{
+    apvts.copyState();      // copying the state is JUCE's public way of writing pending parameter values into it
+}
+
+void FxAudioProcessor::beginUserAction()
+{
+    flushEdits();
+    undoManager.beginNewTransaction();
+}
+
+void FxAudioProcessor::endUserAction() { flushEdits(); }
+
+void FxAudioProcessor::undo()
+{
+    flushEdits();
+    undoManager.undo();
+}
+
+void FxAudioProcessor::redo()
+{
+    flushEdits();
+    undoManager.redo();
+}
+
+//==============================================================================
 void FxAudioProcessor::selectSlot (int slot)
 {
     slot = juce::jlimit (0, 1, slot);

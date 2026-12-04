@@ -46,6 +46,15 @@ public:
     fx::EngineParams readParams() const noexcept;
     bool isStereo() const noexcept { return getTotalNumOutputChannels() > 1; }
 
+    // Undo history (message thread). The state tree, and with it the undo history, only learns of parameter
+    // changes when JUCE's timer copies them over (every 20 to 500 ms). These write them down at once, so an
+    // edit is in the history the moment it ends and cannot slip into the next step or be missed by Undo.
+    void flushEdits();
+    void beginUserAction();          // on mouse down: finish what is pending, start a new undo step
+    void endUserAction();            // on mouse up: the edit just made is now undoable
+    void undo();
+    void redo();
+
     // A/B comparison (message thread)
     int getActiveSlot() const noexcept { return abActive; }
     void selectSlot (int slot);

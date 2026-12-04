@@ -51,7 +51,6 @@ jobs:
         run: python tests/check.py build/TestHost_artefacts/Release/TestHost ~/Library/Audio/Plug-Ins/Components/Futaba.component work_au
 
       - name: UI snapshot and interaction test
-        continue-on-error: true
         run: build/UiShot_artefacts/Release/UiShot ui_mac
 
       - name: Package

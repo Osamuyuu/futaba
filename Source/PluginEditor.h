@@ -19,6 +19,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
 
     // menus: public so the UI test can build and answer them without opening a window
     juce::PopupMenu createSettingsMenu() const;

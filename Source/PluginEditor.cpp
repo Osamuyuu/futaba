@@ -41,8 +41,8 @@ MainView::MainView (FxAudioProcessor& p)
         createSaveMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&saveButton),
                                         [safe] (int r) { if (safe != nullptr) safe->saveMenuChosen (r); });
     };
-    undoButton.onClick = [this] { proc.undoManager.undo(); };
-    redoButton.onClick = [this] { proc.undoManager.redo(); };
+    undoButton.onClick = [this] { proc.undo(); };
+    redoButton.onClick = [this] { proc.redo(); };
     aButton.onClick = [this] { proc.selectSlot (0); };
     bButton.onClick = [this] { proc.selectSlot (1); };
     copyButton.onClick = [this] { proc.copyActiveToOther(); };
@@ -105,7 +105,7 @@ MainView::MainView (FxAudioProcessor& p)
     };
 
     theme->addChangeListener (this);
-    addMouseListener (this, true);   // begin a new undo transaction on every click
+    addMouseListener (this, true);   // one undo step per click (mouseDown / mouseUp below)
     refreshPresetBox();
     applyTheme();
     startTimerHz (30);
@@ -137,10 +137,10 @@ void MainView::applyTheme()
     repaint();
 }
 
-void MainView::mouseDown (const juce::MouseEvent&)
-{
-    proc.undoManager.beginNewTransaction();
-}
+// every click anywhere in the editor is one undo step: what was pending is written down first, and the edit
+// is written down again when the button comes up
+void MainView::mouseDown (const juce::MouseEvent&) { proc.beginUserAction(); }
+void MainView::mouseUp (const juce::MouseEvent&)   { proc.endUserAction(); }
 
 //==============================================================================
 juce::PopupMenu MainView::createSettingsMenu() const

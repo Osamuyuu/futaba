@@ -686,7 +686,7 @@ void EqPlot::drawAnalyzer (juce::Graphics& g)
         path.lineTo (graph.getRight(), graph.getBottom());
         path.lineTo (graph.getX(), graph.getBottom());
         path.closeSubPath();
-        g.setColour (st.fill.withMultipliedAlpha (maskImage.isValid() ? 0.3f : 1.0f));   // the colour bands stay clean
+        g.setColour (st.fill.withMultipliedAlpha (maskImage.isValid() ? 0.6f : 1.0f));   // the colour bands stay clean
         g.fillPath (path);
     }
 }
@@ -800,10 +800,11 @@ juce::Colour EqPlot::maskColour (float v, bool light) noexcept
 {
     // nothing -> indigo -> magenta -> pink / red, more opaque as it grows
     struct Stop { float at; juce::uint8 r, g, b; float alpha; };
-    static const Stop dark[]  = { { 0.0f, 36, 16, 84, 0.0f }, { 0.15f, 56, 30, 118, 0.60f }, { 0.4f, 124, 38, 146, 0.78f },
-                                  { 0.7f, 208, 62, 124, 0.86f }, { 1.0f, 255, 112, 122, 0.92f } };
-    static const Stop sakura[] = { { 0.0f, 170, 146, 228, 0.0f }, { 0.15f, 170, 146, 228, 0.50f }, { 0.4f, 190, 92, 204, 0.64f },
-                                   { 0.7f, 230, 58, 134, 0.74f }, { 1.0f, 238, 40, 72, 0.82f } };
+    // kept light: even the strongest masking is about half transparent, and the hot end is toned down
+    static const Stop dark[]  = { { 0.0f, 36, 16, 84, 0.0f }, { 0.15f, 62, 40, 122, 0.22f }, { 0.4f, 122, 52, 146, 0.36f },
+                                  { 0.7f, 190, 82, 128, 0.46f }, { 1.0f, 232, 128, 140, 0.52f } };
+    static const Stop sakura[] = { { 0.0f, 170, 146, 228, 0.0f }, { 0.15f, 170, 146, 228, 0.20f }, { 0.4f, 186, 106, 200, 0.32f },
+                                   { 0.7f, 214, 92, 144, 0.42f }, { 1.0f, 226, 84, 108, 0.50f } };
     const Stop* st = light ? sakura : dark;
     v = juce::jlimit (0.0f, 1.0f, v);
     int k = 0;
@@ -852,13 +853,13 @@ void EqPlot::buildMaskImage()
 
         auto c = juce::Colours::transparentBlack;
         if (b > a + 0.01f)
-            c = pale.withAlpha ((light ? 0.5f : 0.6f) * juce::jmin (1.0f, b * 1.4f) * juce::jmin (1.0f, (b - a) * 4.0f));
+            c = pale.withAlpha ((light ? 0.30f : 0.34f) * juce::jmin (1.0f, b * 1.4f) * juce::jmin (1.0f, (b - a) * 4.0f));
         c = c.overlaidWith (maskColour (a, light));
         if (type == 2)
         {
             const float now = juce::jlimit (0.0f, 1.0f, bandValueAt (maskRt[1], hz) * fine);
             if (now > a)
-                c = c.overlaidWith (juce::Colours::white.withAlpha (juce::jmin (0.45f, (now - a) * 0.9f)));
+                c = c.overlaidWith (juce::Colours::white.withAlpha (juce::jmin (0.25f, (now - a) * 0.5f)));
         }
         px.setPixelColour (x, 0, c);
     }
@@ -895,7 +896,7 @@ void EqPlot::strokeCurve (juce::Graphics& g, const std::vector<float>& db, juce:
     if (maskImage.isValid() && ! dashed)
     {
         // on top of the masking colours every curve gets a halo of the background's kind
-        g.setColour ((pal().light ? juce::Colours::white : juce::Colours::black).withAlpha (thickness > 1.5f ? 0.6f : 0.4f));
+        g.setColour ((pal().light ? juce::Colours::white : juce::Colours::black).withAlpha (thickness > 1.5f ? 0.4f : 0.25f));
         g.strokePath (path, juce::PathStrokeType (thickness + 2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
     g.setColour (colour);

@@ -614,7 +614,20 @@ int main (int argc, char* argv[])
             const auto hot = img.getPixelAt (strongest, 0), none = img.getPixelAt (colAt (9000.0f), 0);
             say ("  strongest column: amount " + String (cols[(size_t) strongest], 2) + ", colour " + hot.toDisplayString (true) + "; at 9 kHz: " + none.toDisplayString (true));
             check ("  display: no colour where nothing is masked (9 kHz, alpha)", none.getFloatAlpha(), 0.0f, 0.001f);
-            check1 ("  display: the most masked column is opaque and red-pink", hot.getFloatAlpha() > 0.4f && hot.getRed() > hot.getBlue() && hot.getRed() > hot.getGreen() + 60);
+            check1 ("  display: the most masked column is a see-through red-pink (alpha 0.25 .. 0.55)",
+                    hot.getFloatAlpha() > 0.25f && hot.getFloatAlpha() < 0.55f && hot.getRed() > hot.getBlue() && hot.getRed() > hot.getGreen() + 60);
+            float topAlpha = 0.0f, topSat = 0.0f;
+            for (int light = 0; light < 2; ++light)
+            {
+                topAlpha = jmax (topAlpha, EqPlot::maskColour (1.0f, light != 0).getFloatAlpha());
+                topSat = jmax (topSat, EqPlot::maskColour (1.0f, light != 0).getSaturation());
+            }
+            say ("  strongest possible colour: alpha " + String (topAlpha, 2) + ", saturation " + String (topSat, 2));
+            check1 ("  colour ramp: never more than about half opaque (max alpha <= 0.55), hot end toned down (saturation <= 0.65)",
+                    topAlpha <= 0.55f && topAlpha >= 0.4f && topSat <= 0.65f);
+            check1 ("  colour ramp: little and much still read apart (alpha at 1.0 at least twice that at 0.15)",
+                    EqPlot::maskColour (1.0f, false).getFloatAlpha() >= 2.0f * EqPlot::maskColour (0.15f, false).getFloatAlpha()
+                        && EqPlot::maskColour (1.0f, true).getFloatAlpha() >= 2.0f * EqPlot::maskColour (0.15f, true).getFloatAlpha());
             bool rampOk = EqPlot::maskColour (0.0f, false).getAlpha() == 0 && EqPlot::maskColour (0.0f, true).getAlpha() == 0;
             for (int light = 0; light < 2; ++light)
                 for (float v = 0.05f; v <= 1.0f; v += 0.05f)

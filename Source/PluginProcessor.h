@@ -60,7 +60,8 @@ public:
     void resolvePendingReference();                      // message thread: a saved reference name -> slot
     /** Reads what masking detection compares: own pre / post levels and the reference's levels.
         False if no (live) reference is selected. */
-    bool getMaskingInputs (float* ownPre, float& tonPre, float* ownPost, float& tonPost, float* ref, float& tonRef) const;
+    bool getMaskingInputs (float* ownPre, float& tonPre, float* ownPost, float& tonPost, float* ref, float& tonRef,
+                           bool averaged = false) const;
 
     // tracking bypass (all instances in the process)
     void setTrackingBypass (bool on);

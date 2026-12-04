@@ -18,6 +18,9 @@ Registry::Registry()
         for (auto& sig : s.level)
             for (auto& l : sig)
                 l.store (-200.0f);
+        for (auto& sig : s.average)
+            for (auto& l : sig)
+                l.store (-200.0f);
         for (auto& t : s.tonality)
             t.store (0.0f);
     }
@@ -38,6 +41,9 @@ int Registry::acquire (TrackingListener* owner)
         {
             auto& s = slots[i];
             for (auto& sig : s.level)
+                for (auto& l : sig)
+                    l.store (-200.0f);
+            for (auto& sig : s.average)
                 for (auto& l : sig)
                     l.store (-200.0f);
             s.frames.store (0);
@@ -151,10 +157,11 @@ void BandAnalyzer::reset()
     std::fill (ring.begin(), ring.end(), 0.0f);
     pos = count = 0;
     tonSmooth = 0.5f;
+    for (auto& v : avgPower) v = 0.0f;
 }
 
-void BandAnalyzer::push (const double* a, const double* b, int n, std::atomic<float>* dst, std::atomic<float>& dstTonality,
-                         std::atomic<juce::uint32>* frameCounter) noexcept
+void BandAnalyzer::push (const double* a, const double* b, int n, std::atomic<float>* dst, std::atomic<float>* dstAvg,
+                         std::atomic<float>& dstTonality, std::atomic<juce::uint32>* frameCounter) noexcept
 {
     for (int i = 0; i < n; ++i)
     {
@@ -183,7 +190,11 @@ void BandAnalyzer::push (const double* a, const double* b, int n, std::atomic<fl
             ++counts[band];
         }
         for (int j = 0; j < kMaskBands; ++j)
+        {
             dst[j].store (10.0f * std::log10 (bands[j] + 1.0e-20f), std::memory_order_relaxed);
+            avgPower[j] += (bands[j] - avgPower[j]) * 0.1f;
+            dstAvg[j].store (10.0f * std::log10 (avgPower[j] + 1.0e-20f), std::memory_order_relaxed);
+        }
 
         // tonality: how much of a band's power sits in its strongest bin, against what noise would give
         // (expected maximum of n exponential variables), power-weighted over the bands wide enough to tell.
@@ -209,10 +220,10 @@ void BandAnalyzer::push (const double* a, const double* b, int n, std::atomic<fl
 }
 
 //==============================================================================
-void readSlot (const SharedSlot& s, int signal, float* levels, float& tonality) noexcept
+void readSlot (const SharedSlot& s, int signal, float* levels, float& tonality, bool averaged) noexcept
 {
     for (int b = 0; b < kMaskBands; ++b)
-        levels[b] = s.level[signal][b].load (std::memory_order_relaxed);
+        levels[b] = (averaged ? s.average : s.level)[signal][b].load (std::memory_order_relaxed);
     tonality = s.tonality[signal].load (std::memory_order_relaxed);
 }
 

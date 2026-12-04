@@ -25,6 +25,7 @@ struct SharedSlot
     std::atomic<bool> used { false };
     std::atomic<juce::uint32> serial { 0 };                 // changes when the slot is given to a new instance
     std::atomic<float> level[kNumMaskSignals][kMaskBands];
+    std::atomic<float> average[kNumMaskSignals][kMaskBands];   // the same, power-averaged over about 0.4 s
     std::atomic<float> tonality[kNumMaskSignals];
     std::atomic<juce::uint32> frames { 0 };                 // bumped with every published frame
     std::atomic<bool> maskingOn { false };
@@ -76,8 +77,8 @@ public:
     void prepare (double sampleRate);
     void reset();
     /** Feeds n samples (mono, or the mean of two channels); publishes into dst when a frame is complete. */
-    void push (const double* a, const double* b, int n, std::atomic<float>* dstLevels, std::atomic<float>& dstTonality,
-               std::atomic<juce::uint32>* frameCounter) noexcept;
+    void push (const double* a, const double* b, int n, std::atomic<float>* dstLevels, std::atomic<float>* dstAverage,
+               std::atomic<float>& dstTonality, std::atomic<juce::uint32>* frameCounter) noexcept;
 
 private:
     std::unique_ptr<juce::dsp::FFT> fft;
@@ -85,6 +86,7 @@ private:
     std::vector<int> binBand;
     int N = 4096, hop = 2048, pos = 0, count = 0;
     float norm = 1.0f, tonSmooth = 0.5f;
+    float avgPower[kMaskBands] {};
 };
 
 /** How much of the maskee is covered by the masker, per band, 0 (clear) .. 1 (masked).
@@ -97,6 +99,6 @@ void computeMasking (const float* maskerDb, float maskerTonality, const float* m
                      float* amountOut) noexcept;
 
 /** Reads a slot's levels (silence if the slot has stopped publishing is the caller's business). */
-void readSlot (const SharedSlot&, int signal, float* levels, float& tonality) noexcept;
+void readSlot (const SharedSlot&, int signal, float* levels, float& tonality, bool averaged = false) noexcept;
 
 } // namespace fx

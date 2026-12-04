@@ -600,10 +600,10 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
 
     if (publishing && slot != nullptr)
     {
-        anPre.push (delayed[0], second, n, slot->level[MaskPre], slot->tonality[MaskPre], nullptr);
-        anPost.push (io[0], nCh > 1 ? io[1] : nullptr, n, slot->level[MaskPost], slot->tonality[MaskPost], &slot->frames);
+        anPre.push (delayed[0], second, n, slot->level[MaskPre], slot->average[MaskPre], slot->tonality[MaskPre], nullptr);
+        anPost.push (io[0], nCh > 1 ? io[1] : nullptr, n, slot->level[MaskPost], slot->average[MaskPost], slot->tonality[MaskPost], &slot->frames);
         if (nSc > 0)
-            anSc.push (sc[0], nSc > 1 ? sc[1] : nullptr, n, slot->level[MaskSidechain], slot->tonality[MaskSidechain], nullptr);
+            anSc.push (sc[0], nSc > 1 ? sc[1] : nullptr, n, slot->level[MaskSidechain], slot->average[MaskSidechain], slot->tonality[MaskSidechain], nullptr);
     }
 }
 

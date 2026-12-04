@@ -551,9 +551,11 @@ if want('masking'):
     d = go(bandnoise(1500, 3000, -20, 4))
     fc = d['centres']
     ov = (fc > 1550) & (fc < 1950); below = fc < 800; above = fc > 4500
-    for key in ('this_masks_ref_pre', 'ref_masks_this_pre'):
+    # the two are equally loud but the reference is spread over a wider band (1.8 dB less per band) and sits above:
+    # it masks this track less than this track masks it (masking spreads upwards)
+    for key, lim in (('this_masks_ref_pre', 0.4), ('ref_masks_this_pre', 0.15)):
         v = d[key][ov].mean()
-        check(f'reference 1.5-3 kHz, {key}: mean amount in the overlap 1.5-2 kHz', v, '>= 0.3', v >= 0.3, '')
+        check(f'reference 1.5-3 kHz, {key}: mean amount in the overlap 1.5-2 kHz', v, f'>= {lim}', v >= lim, '')
         out = max(d[key][below].max(), d[key][above].max())
         check(f'reference 1.5-3 kHz, {key}: max amount below 800 Hz / above 4.5 kHz', out, '= 0', out == 0, '')
     d2 = go(bandnoise(1000, 2000, -40, 4))

@@ -303,20 +303,21 @@ void FxAudioProcessor::resolvePendingReference()
     }
 }
 
-bool FxAudioProcessor::getMaskingInputs (float* ownPre, float& tonPre, float* ownPost, float& tonPost, float* ref, float& tonRef) const
+bool FxAudioProcessor::getMaskingInputs (float* ownPre, float& tonPre, float* ownPost, float& tonPost, float* ref, float& tonRef,
+                                         bool averaged) const
 {
     if (slotIndex < 0 || rMaskRef == nullptr)
         return false;
     auto& reg = Registry::get();
     const auto& own = reg.slot (slotIndex);
-    readSlot (own, MaskPre, ownPre, tonPre);
-    readSlot (own, MaskPost, ownPost, tonPost);
+    readSlot (own, MaskPre, ownPre, tonPre, averaged);
+    readSlot (own, MaskPost, ownPost, tonPost, averaged);
     const int r = juce::roundToInt (rMaskRef->load());
     if (r == 1)
     {
         if (! own.hasSidechain.load())
             return false;
-        readSlot (own, MaskSidechain, ref, tonRef);
+        readSlot (own, MaskSidechain, ref, tonRef, averaged);
         return true;
     }
     if (r >= 2 && r - 2 < kMaxInstances && r - 2 != slotIndex)
@@ -324,14 +325,14 @@ bool FxAudioProcessor::getMaskingInputs (float* ownPre, float& tonPre, float* ow
         const auto& other = reg.slot (r - 2);
         if (! other.used.load())
             return false;
-        readSlot (other, MaskPost, ref, tonRef);
+        readSlot (other, MaskPost, ref, tonRef, averaged);
         return true;
     }
     return false;
 }
 
 // Test hook: with the environment variable <NAME>_DIAG_DIR set, releaseResources() writes what masking
-// detection currently sees to <dir>/diag_<slot>.txt, so a host test can check it without the editor.
+// detection sees (levels averaged over about 0.4 s) to <dir>/diag_<slot>.txt, so a host test can check it without the editor.
 void FxAudioProcessor::writeDiagnostics()
 {
     const auto dir = juce::SystemStats::getEnvironmentVariable (juce::String (JucePlugin_Name).toUpperCase() + "_DIAG_DIR", {});
@@ -342,7 +343,7 @@ void FxAudioProcessor::writeDiagnostics()
     juce::String out;
     out << "slot " << slotIndex << "\nname " << getDisplayName() << "\nlatency " << getLatencySamples()
         << "\ntracking " << (Registry::get().isTrackingBypassed() ? 1 : 0) << "\n";
-    const bool ok = getMaskingInputs (pre, tPre, post, tPost, ref, tRef);
+    const bool ok = getMaskingInputs (pre, tPre, post, tPost, ref, tRef, true);    // averaged levels: steady numbers
     out << "reference " << (ok ? 1 : 0) << "\n";
     auto line = [&out] (const char* name, const float* v)
     {

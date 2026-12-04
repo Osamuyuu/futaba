@@ -54,6 +54,9 @@ public:
     float testMaskHistogram (int post, int band) const { return maskHist[post][band]; }
     float testTrace (int ring, float hz) const;
     float testCurveDb (int stream, float hz) const;
+    const juce::Image& testMaskImage() const noexcept { return maskImage; }      // one pixel row, a column per graph pixel
+    const std::vector<float>& testMaskColumns (int post) const noexcept { return post != 0 ? colPost : colPre; }
+    static juce::Colour maskColour (float amount, bool light) noexcept;
     juce::Component& getMaskStrip() { return maskStrip; }
     juce::Component& getGroupBar() { return groupBar; }
     ChoiceButton& getMaskTypeButton() { return maskType; }
@@ -88,6 +91,9 @@ private:
     void drawGrid (juce::Graphics&);
     void drawAnalyzer (juce::Graphics&);
     void drawMasking (juce::Graphics&);
+    void updateMaskDetail (bool fresh, float dt);
+    void buildMaskImage();
+    static float bandValueAt (const float* bands, float hz) noexcept;
     void drawCurves (juce::Graphics&);
     void drawHandles (juce::Graphics&);
     void strokeCurve (juce::Graphics&, const std::vector<float>& db, juce::Colour, float thickness, const std::vector<float>* onlyWhereDiffers,
@@ -132,6 +138,11 @@ private:
     // masking
     float maskRt[2][kMaskBands] {}, maskHist[2][kMaskBands] {}, refDb[kMaskBands] {};
     bool maskValid = false;
+    juce::Image maskImage;
+    std::vector<float> colPost, colPre;               // masking amount per pixel column, before the fine structure
+    std::unique_ptr<juce::dsp::FFT> maskFft;
+    int maskFftOrder = 0;
+    std::vector<float> maskWindow, maskWork, maskFine, maskDetail;
     juce::uint32 lastOwnFrames = 0, lastRefFrames = 0;
     double lastOwnMs = 0.0, lastRefMs = 0.0;
 

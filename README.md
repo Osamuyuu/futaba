@@ -3,6 +3,7 @@
 ![Futaba](docs/screenshot.png)
 ![Futaba, Dark theme](docs/screenshot_dark.png)
 ![Futaba, masking detection](docs/screenshot_masking.png)
+![Futaba, masking detection, Dark theme](docs/screenshot_masking_dark.png)
 
 **Futaba** (双葉) splits the incoming audio into a **Transient** stream (what changes quickly: attacks, hits,
 consonants) and a **Tonal** stream (what stays: pitch, ring, sustain) and gives each its own EQ, dynamics and
@@ -41,7 +42,7 @@ first blocked attempt.
 | Global dynamics | per stream, pre or post EQ, Range, Thresh, Knee 0–30 dB, Ratio, Attack, Release, key Split / All / External |
 | Panning | per band: Pan (L/R) or Width (M/S) of the band's effect per stream, or the band assigned to Left / Right / Mid / Side only; per stream: balance or width, output gain, EQ scale |
 | Plot | click to create a band, pull tabs to split a handle into Transient and Tonal, drag the band area to move both, double-click to join, Alt-click off, Shift / wheel Q, Ctrl fine, Ctrl+Alt momentary solo, right-click menu; live gain change of the dynamic bands as thin curves |
-| Masking detection | pick another instance (or the sidechain input) as the reference: bands where one track covers the other, live (vertical bands) and averaged (histogram: outline before, filled after the EQ), both directions, sensitivity, the reference's spectrum as a line |
+| Masking detection | pick another instance (or the sidechain input) as the reference: full-height colour bands show where one track covers the other (nothing → indigo → magenta → pink / red), live, averaged or both, with what the EQ has removed shown pale; both directions, sensitivity, the reference's spectrum as a line |
 | Analyzer | All / Split / Transient / Tonal, pre / post, four resolutions, four decay rates, freeze |
 | Bypass | Plug-in (latency-compensated), EQ only, Tracking Bypass (all instances in the session, latency 0) |
 | Presets | factory presets, user presets in `Documents/Futaba/Presets`, save to / load from / import a file, A/B, undo / redo |
@@ -71,7 +72,9 @@ first blocked attempt.
    to a process-wide table (lock-free). The viewer turns the masker's levels into an excitation pattern
    (level-dependent spreading, Terhardt), subtracts a masking index that depends on how tone-like the masker
    is (Johnston), and shows the bands where the other track's level sinks into that threshold — only where
-   that track is audible (threshold in quiet) and has meaningful energy.
+   that track is audible (threshold in quiet) and has meaningful energy. The display interpolates the
+   band amounts smoothly along frequency and lets this track's own spectrum shape the columns inside a band,
+   which is where the thin lines at low frequencies come from.
 
 `tests/check.py` measures the built plug-in in a host (`TestHost`, several instances in one process): null
 against the delayed input, what goes to which stream, response of every filter type and slope against the

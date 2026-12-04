@@ -64,9 +64,9 @@ EqPlot::EqPlot (FxAudioProcessor& p)
     nameEdit.setMinimumHorizontalScale (1.0f);
     nameEdit.onTextChange = [this] { proc.setInstanceName (nameEdit.getText()); };
 
-    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금 가려지는 대역을 세로 띠로 / Histogram: 시간 평균을 위에서 내려오는 영역으로 (윤곽선 = EQ 전, 채움 = EQ 후) / Both"));
+    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금의 마스킹 / Histogram: 최근 몇 초 평균 / Both: 평균 위에 지금을 밝게. 색이 붉을수록 심함, 옅은 회보라 = EQ로 없앤 부분"));
     setHint (maskSens, ko (u8"Sensitivity — 낮추면 심하게 가려지는 곳만, 높이면 약한 마스킹까지 표시"));
-    setHint (maskRef, ko (u8"Reference — 비교할 다른 트랙(같은 플러그인을 꽂은 트랙) 또는 사이드체인 입력. 그 스펙트럼이 붉은 선으로 보입니다"));
+    setHint (maskRef, ko (u8"Reference — 비교할 다른 트랙(같은 플러그인을 꽂은 트랙) 또는 사이드체인 입력. 그 스펙트럼이 선으로 보입니다"));
     setHint (maskDir, ko (u8"방향 — 이 트랙이 Reference를 가리는 곳 ↔ Reference가 이 트랙을 가리는 곳"));
     setHint (nameEdit, ko (u8"다른 트랙의 Reference 목록에 보이는 이 트랙의 이름 (클릭해서 변경). DAW가 트랙 이름을 알려주면 그 이름을 씁니다"));
 
@@ -427,7 +427,7 @@ void EqPlot::referenceMenuChosen (int r)
     setPlainGesture (pMaskRef, (float) (r - 1));
 }
 
-void EqPlot::updateMasking (bool, float dt)
+void EqPlot::updateMasking (bool fresh, float dt)
 {
     const bool on = pMaskOn->getValue() > 0.5f;
     maskValid = false;
@@ -481,6 +481,92 @@ void EqPlot::updateMasking (bool, float dt)
         }
     for (int b = 0; b < kMaskBands; ++b)
         refDb[b] += (ref[b] - refDb[b]) * (ref[b] > refDb[b] ? 0.6f : juce::jlimit (0.0f, 1.0f, dt * 8.0f));
+
+    updateMaskDetail (fresh, dt);
+}
+
+// This track's output spectrum, one value per pixel column, as its deviation (dB) from its own smoothed
+// envelope: positive on a partial, negative between partials.
+void EqPlot::updateMaskDetail (bool fresh, float dt)
+{
+    const int w = juce::jmax (1, juce::roundToInt (graph.getWidth()));
+    int mult = 1;
+    while (axisSr > 60000.0 * mult && mult < 8) mult *= 2;
+    int order = 13;
+    for (int m = mult; m > 1; m /= 2) ++order;
+    if (maskFft == nullptr || order != maskFftOrder)
+    {
+        maskFftOrder = order;
+        maskFft = std::make_unique<juce::dsp::FFT> (order);
+        const int n = 1 << order;
+        maskWindow.resize ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            maskWindow[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) n);
+        maskWork.assign ((size_t) (2 * n), 0.0f);
+    }
+    if ((int) maskFine.size() != w)
+    {
+        maskFine.assign ((size_t) w, -200.0f);
+        maskDetail.assign ((size_t) w, 0.0f);
+    }
+    if (! fresh)
+    {
+        if (dt > 0.0f)      // audio has stopped: the structure fades with the rest
+            for (auto& v : maskDetail) v *= juce::jmax (0.0f, 1.0f - dt * 4.0f);
+        return;
+    }
+    const int n = 1 << maskFftOrder;
+    proc.engine.rings[RingPostAll].read (maskWork.data(), n);
+    for (int i = 0; i < n; ++i)
+        maskWork[(size_t) i] *= maskWindow[(size_t) i];
+    std::fill (maskWork.begin() + n, maskWork.end(), 0.0f);
+    maskFft->performFrequencyOnlyForwardTransform (maskWork.data(), true);
+    const float binHz = (float) axisSr / (float) n, norm = 4.0f / (float) n;
+    for (int x = 0; x < w; ++x)
+    {
+        const float bLo = freqForX (graph.getX() + (float) x) / binHz, bHi = freqForX (graph.getX() + (float) x + 1.0f) / binHz;
+        float mag;
+        if (bHi - bLo < 1.0f)
+        {
+            const float pos = juce::jlimit (0.0f, (float) (n / 2 - 1), 0.5f * (bLo + bHi));
+            const int k = (int) pos;
+            const float fr = pos - (float) k;
+            mag = maskWork[(size_t) k] * (1.0f - fr) + maskWork[(size_t) (k + 1)] * fr;
+        }
+        else
+        {
+            // several bins in one column: their mean power
+            double sum = 0.0;
+            int cnt = 0;
+            for (int k = juce::jmax (1, (int) std::ceil (bLo)); k <= juce::jmin (n / 2, (int) bHi); ++k, ++cnt)
+                sum += (double) maskWork[(size_t) k] * maskWork[(size_t) k];
+            mag = cnt > 0 ? (float) std::sqrt (sum / cnt) : 0.0f;
+        }
+        const float db = juce::jmax (-120.0f, 20.0f * std::log10 (mag * norm + 1.0e-10f));
+        auto& f = maskFine[(size_t) x];
+        f += (db - f) * (db > f ? 0.6f : 0.25f);
+    }
+    // envelope: mean over a sixth of an octave either side (a running sum over the columns)
+    const int half = juce::jmax (4, juce::roundToInt (graph.getWidth() * std::log (std::pow (2.0f, 1.0f / 6.0f)) / std::log (kMaxHz / kMinHz)));
+    double run = 0.0;
+    int cnt = 0;
+    for (int x = 0; x < juce::jmin (w, half); ++x, ++cnt)
+        run += maskFine[(size_t) x];
+    for (int x = 0; x < w; ++x)
+    {
+        if (x + half < w)        { run += maskFine[(size_t) (x + half)]; ++cnt; }
+        if (x - half - 1 >= 0)   { run -= maskFine[(size_t) (x - half - 1)]; --cnt; }
+        const float env = (float) (run / juce::jmax (1, cnt));
+        maskDetail[(size_t) x] = maskFine[(size_t) x] > -110.0f ? juce::jlimit (-10.0f, 5.0f, maskFine[(size_t) x] - env) : 0.0f;
+    }
+    // soften the flanks a little (1-4-6-4-1) so a wide low partial reads as a glow, not as a bar with edges
+    maskWork.resize (juce::jmax (maskWork.size(), (size_t) w));
+    for (int x = 0; x < w; ++x)
+    {
+        auto at = [this, w] (int k) { return maskDetail[(size_t) juce::jlimit (0, w - 1, k)]; };
+        maskWork[(size_t) x] = (at (x - 2) + 4.0f * at (x - 1) + 6.0f * at (x) + 4.0f * at (x + 1) + at (x + 2)) / 16.0f;
+    }
+    std::copy (maskWork.begin(), maskWork.begin() + w, maskDetail.begin());
 }
 
 void EqPlot::tick (bool fresh, float dt)
@@ -502,6 +588,7 @@ void EqPlot::tick (bool fresh, float dt)
     updateCurves();
     updateAnalyzer (fresh, dt);
     updateMasking (fresh, dt);
+    buildMaskImage();
 
     if (maskOn)
     {
@@ -598,7 +685,7 @@ void EqPlot::drawAnalyzer (juce::Graphics& g)
         path.lineTo (graph.getRight(), graph.getBottom());
         path.lineTo (graph.getX(), graph.getBottom());
         path.closeSubPath();
-        g.setColour (st.fill);
+        g.setColour (st.fill.withMultipliedAlpha (maskImage.isValid() ? 0.3f : 1.0f));   // the colour bands stay clean
         g.fillPath (path);
     }
 }
@@ -608,9 +695,6 @@ void EqPlot::drawMasking (juce::Graphics& g)
     if (pMaskOn->getValue() < 0.5f)
         return;
     const auto& p = pal();
-    const int type = juce::roundToInt (plainValue (pMaskType));
-    auto edgeX = [this] (int e) { return xForFreq ((float) maskBandEdgeHz (e)); };
-
     if (! maskValid)
     {
         g.setColour (p.textDim);
@@ -622,69 +706,121 @@ void EqPlot::drawMasking (juce::Graphics& g)
         return;
     }
 
-    if (type == 0 || type == 2)     // realtime: vertical bands where masking happens right now (post EQ)
+    // full-height colour bands: the colour of a column says how much masking there is at that frequency
+    if (maskImage.isValid())
     {
-        for (int b = 0; b < kMaskBands; ++b)
+        // one filled column per pixel (stretching the one-pixel row as an image would blur it away)
+        const juce::Image::BitmapData px (maskImage, juce::Image::BitmapData::readOnly);
+        const int x0 = juce::roundToInt (graph.getX()), y0 = juce::roundToInt (graph.getY()), h = juce::roundToInt (graph.getHeight());
+        for (int x = 0; x < maskImage.getWidth(); ++x)
         {
-            const float a = maskRt[1][b];
-            if (a < 0.03f)
+            const auto c = px.getPixelColour (x, 0);
+            if (c.getAlpha() == 0)
                 continue;
-            const float x0 = juce::jmax (graph.getX(), edgeX (b)), x1 = juce::jmin (graph.getRight(), edgeX (b + 1));
-            if (x1 <= x0)
-                continue;
-            g.setColour (p.mask.withAlpha (0.05f + 0.26f * a));
-            g.fillRect (juce::Rectangle<float> (x0, graph.getY(), x1 - x0 + 0.5f, graph.getHeight()));
+            g.setColour (c);
+            g.fillRect (x0 + x, y0, 1, h);
         }
-    }
-    if (type == 1 || type == 2)     // histogram: average over time, growing down from the top
-    {
-        const float maxH = graph.getHeight() * 0.45f;
-        auto shape = [&] (int k, bool closed)
-        {
-            juce::Path path;
-            path.startNewSubPath (graph.getX(), graph.getY() + maskHist[k][0] * maxH);
-            for (int b = 0; b < kMaskBands; ++b)
-            {
-                const float x0 = juce::jlimit (graph.getX(), graph.getRight(), edgeX (b));
-                const float x1 = juce::jlimit (graph.getX(), graph.getRight(), edgeX (b + 1));
-                const float y = graph.getY() + maskHist[k][b] * maxH;
-                path.lineTo (x0, y);
-                path.lineTo (x1, y);
-            }
-            if (closed)
-            {
-                path.lineTo (graph.getRight(), graph.getY());
-                path.lineTo (graph.getX(), graph.getY());
-                path.closeSubPath();
-            }
-            return path;
-        };
-        g.setColour (p.mask.withAlpha (0.30f));
-        g.fillPath (shape (1, true));                      // post EQ: filled
-        g.setColour (p.maskLine);
-        g.strokePath (shape (0, false), juce::PathStrokeType (1.6f));   // pre EQ: outline
     }
 
-    // the reference track's spectrum, on the analyzer scale (band level spread over the band's width)
+    // the reference track's spectrum on the analyzer scale (critical-band envelope, band level spread over the
+    // band's width), with a halo so it reads on top of the colour bands
     {
         const float anBin = (float) axisSr / (float) (1 << juce::jmax (10, fftOrder));
-        juce::Path path;
-        bool started = false;
+        float env[kMaskBands];
         for (int b = 0; b < kMaskBands; ++b)
         {
-            // the strongest of the band and its neighbours: an envelope instead of a comb for harmonic material
             const float width = (float) (maskBandEdgeHz (b + 1) - maskBandEdgeHz (b));
-            const float lvl = juce::jmax (refDb[juce::jmax (0, b - 1)], refDb[b], refDb[juce::jmin (kMaskBands - 1, b + 1)]);
-            const float db = lvl + 10.0f * std::log10 (juce::jmin (1.0f, anBin / width));
-            const float x = xForFreq ((float) maskBandCentreHz (b));
-            if (x < graph.getX() || x > graph.getRight())
-                continue;
-            const float y = analyzerY (db);
-            if (! started) { path.startNewSubPath (x, y); started = true; }
-            else           path.lineTo (x, y);
+            env[b] = juce::jmax (refDb[juce::jmax (0, b - 1)], refDb[b], refDb[juce::jmin (kMaskBands - 1, b + 1)])
+                     + 10.0f * std::log10 (juce::jmin (1.0f, anBin / width));
         }
+        juce::Path path;
+        for (int i = 0; i < nPts; ++i)
+        {
+            const float x = graph.getX() + (float) i * 2.0f, y = analyzerY (bandValueAt (env, ptFreq[(size_t) i]));
+            if (i == 0) path.startNewSubPath (x, y);
+            else        path.lineTo (x, y);
+        }
+        g.setColour ((p.light ? juce::Colours::white : juce::Colours::black).withAlpha (0.55f));
+        g.strokePath (path, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour (p.maskLine);
-        g.strokePath (path, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved));
+        g.strokePath (path, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+}
+
+// A value given per analysis band, read at any frequency: smooth between the band centres, so no band edge shows.
+float EqPlot::bandValueAt (const float* bands, float hz) noexcept
+{
+    const float pos = juce::jlimit (0.0f, (float) (kMaskBands - 1), ((float) hzToBark (hz) + 0.2f) * 3.0f - 0.5f);
+    const int i = juce::jmin (kMaskBands - 2, (int) pos);
+    const float t = pos - (float) i, w = t * t * (3.0f - 2.0f * t);
+    return bands[i] + (bands[i + 1] - bands[i]) * w;
+}
+
+juce::Colour EqPlot::maskColour (float v, bool light) noexcept
+{
+    // nothing -> indigo -> magenta -> pink / red, more opaque as it grows
+    struct Stop { float at; juce::uint8 r, g, b; float alpha; };
+    static const Stop dark[]  = { { 0.0f, 36, 16, 84, 0.0f }, { 0.15f, 56, 30, 118, 0.60f }, { 0.4f, 124, 38, 146, 0.78f },
+                                  { 0.7f, 208, 62, 124, 0.86f }, { 1.0f, 255, 112, 122, 0.92f } };
+    static const Stop sakura[] = { { 0.0f, 170, 146, 228, 0.0f }, { 0.15f, 170, 146, 228, 0.50f }, { 0.4f, 190, 92, 204, 0.64f },
+                                   { 0.7f, 230, 58, 134, 0.74f }, { 1.0f, 238, 40, 72, 0.82f } };
+    const Stop* st = light ? sakura : dark;
+    v = juce::jlimit (0.0f, 1.0f, v);
+    int k = 0;
+    while (k < 3 && v > st[k + 1].at) ++k;
+    const float t = (v - st[k].at) / (st[k + 1].at - st[k].at);
+    auto mix = [t] (float a, float b) { return a + (b - a) * t; };
+    return juce::Colour::fromFloatRGBA (mix (st[k].r, st[k + 1].r) / 255.0f, mix (st[k].g, st[k + 1].g) / 255.0f,
+                                        mix (st[k].b, st[k + 1].b) / 255.0f, mix (st[k].alpha, st[k + 1].alpha));
+}
+
+// One pixel row, one column per pixel of the graph; painting fills each column over the graph's whole height.
+//   post EQ masking          the colour ramp
+//   what the EQ took away    (pre above post) a pale, grey-violet band
+//   Both                     the average as the ramp, what happens right now lifted towards white
+// The columns follow this track's own spectrum inside each band (peaks brighter, gaps dimmer), which is where
+// the thin lines at low frequencies come from; nothing is drawn that is not in the data.
+void EqPlot::buildMaskImage()
+{
+    const int w = juce::jmax (1, juce::roundToInt (graph.getWidth()));
+    colPost.assign ((size_t) w, 0.0f);
+    colPre.assign ((size_t) w, 0.0f);
+    if (pMaskOn->getValue() < 0.5f || ! maskValid)
+    {
+        maskImage = {};
+        return;
+    }
+    if (maskImage.getWidth() != w)
+        maskImage = juce::Image (juce::Image::ARGB, w, 1, true);
+    const bool light = pal().light;
+    const int type = juce::roundToInt (plainValue (pMaskType));
+    const float* post = type == 0 ? maskRt[1] : maskHist[1];
+    const float* pre = type == 0 ? maskRt[0] : maskHist[0];
+    const bool haveFine = (int) maskDetail.size() == w;
+    const auto pale = light ? juce::Colour (150, 140, 172) : juce::Colour (128, 122, 158);
+
+    juce::Image::BitmapData px (maskImage, juce::Image::BitmapData::writeOnly);
+    for (int x = 0; x < w; ++x)
+    {
+        const float hz = freqForX (graph.getX() + (float) x + 0.5f);
+        const float vPost = bandValueAt (post, hz), vPre = bandValueAt (pre, hz);
+        colPost[(size_t) x] = vPost;
+        colPre[(size_t) x] = vPre;
+        // peaks of the spectrum up to 1.5 x, gaps down to 0.5 x, with soft shoulders (no flat tops, no hard edges)
+        const float fine = haveFine ? (1.0f + 0.5f * std::tanh (maskDetail[(size_t) x] / 6.0f)) / 1.25f : 1.0f;
+        const float a = juce::jlimit (0.0f, 1.0f, vPost * fine), b = juce::jlimit (0.0f, 1.0f, vPre * fine);
+
+        auto c = juce::Colours::transparentBlack;
+        if (b > a + 0.01f)
+            c = pale.withAlpha ((light ? 0.5f : 0.6f) * juce::jmin (1.0f, b * 1.4f) * juce::jmin (1.0f, (b - a) * 4.0f));
+        c = c.overlaidWith (maskColour (a, light));
+        if (type == 2)
+        {
+            const float now = juce::jlimit (0.0f, 1.0f, bandValueAt (maskRt[1], hz) * fine);
+            if (now > a)
+                c = c.overlaidWith (juce::Colours::white.withAlpha (juce::jmin (0.45f, (now - a) * 0.9f)));
+        }
+        px.setPixelColour (x, 0, c);
     }
 }
 
@@ -715,8 +851,14 @@ void EqPlot::strokeCurve (juce::Graphics& g, const std::vector<float>& db, juce:
         if (! open) { path.startNewSubPath (x, y); open = true; }
         else        path.lineTo (x, y);
     }
-    g.setColour (colour);
     juce::PathStrokeType stroke (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    if (maskImage.isValid() && ! dashed)
+    {
+        // on top of the masking colours every curve gets a halo of the background's kind
+        g.setColour ((pal().light ? juce::Colours::white : juce::Colours::black).withAlpha (thickness > 1.5f ? 0.6f : 0.4f));
+        g.strokePath (path, juce::PathStrokeType (thickness + 2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    g.setColour (colour);
     if (dashed)
     {
         const float dashes[] = { 6.0f, 4.0f };

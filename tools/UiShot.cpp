@@ -558,11 +558,55 @@ int main (int argc, char* argv[])
              + ", 200-600 Hz " + String (meanIn (0, 200, 600, true), 2) + ", 6-12 kHz " + String (meanIn (0, 6000, 12000, true), 2));
         const float preLowMid = meanIn (0, 200.0f, 600.0f, true);
         check1 ("  this track (drums + bass, +6 dB) masks the pad in the low mids: histogram", preLowMid > 0.2f);
-        check1 ("  ... realtime bands there too", meanIn (1, 200.0f, 600.0f, false) > 0.1f);
+        check1 ("  ... and right now too (realtime)", meanIn (1, 200.0f, 600.0f, false) > 0.1f);
         check ("  none where the pad has nothing (6-12 kHz)", meanIn (0, 6000.0f, 12000.0f, true), 0.0f, 0.02f);
         savePng (*ed, File (prefix + "_masking.png"));
 
-        // cut this track where they collide: the filled (post EQ) histogram drops below the outline (pre EQ)
+        // the display: one row of colour, a column per pixel, stretched over the height of the graph
+        {
+            const auto& img = plot.testMaskImage();
+            const auto& cols = plot.testMaskColumns (1);
+            const int gw = roundToInt (plot.getGraphArea().getWidth());
+            check1 ("  display: one colour per column over the whole height (a 1-pixel-high row, graph width)",
+                    img.isValid() && img.getHeight() == 1 && img.getWidth() == gw && (int) cols.size() == gw);
+            auto colAt = [&] (float hz) { return jlimit (0, gw - 1, roundToInt (plot.xForFreq (hz) - plot.getGraphArea().getX())); };
+            // no band edges: neighbouring columns differ by a small fraction of what neighbouring bands differ by
+            float maxColStep = 0.0f, maxBandStep = 0.0f;
+            for (int x = 1; x < gw; ++x) maxColStep = jmax (maxColStep, std::abs (cols[(size_t) x] - cols[(size_t) x - 1]));
+            for (int b = 1; b < kMaskBands; ++b) maxBandStep = jmax (maxBandStep, std::abs (plot.testMaskHistogram (1, b) - plot.testMaskHistogram (1, b - 1)));
+            say ("  largest step between neighbouring bands " + String (maxBandStep, 3) + ", between neighbouring columns " + String (maxColStep, 3));
+            check1 ("  display: no band edges (column steps under a fifth of the band steps)", maxBandStep > 0.1f && maxColStep < maxBandStep * 0.2f);
+            // colour follows the amount: nothing where there is none, redder and more opaque where there is more
+            int strongest = 0;
+            for (int x = 0; x < gw; ++x) if (cols[(size_t) x] > cols[(size_t) strongest]) strongest = x;
+            const auto hot = img.getPixelAt (strongest, 0), none = img.getPixelAt (colAt (9000.0f), 0);
+            say ("  strongest column: amount " + String (cols[(size_t) strongest], 2) + ", colour " + hot.toDisplayString (true) + "; at 9 kHz: " + none.toDisplayString (true));
+            check ("  display: no colour where nothing is masked (9 kHz, alpha)", none.getFloatAlpha(), 0.0f, 0.001f);
+            check1 ("  display: the most masked column is opaque and red-pink", hot.getFloatAlpha() > 0.4f && hot.getRed() > hot.getBlue() && hot.getRed() > hot.getGreen() + 60);
+            bool rampOk = EqPlot::maskColour (0.0f, false).getAlpha() == 0 && EqPlot::maskColour (0.0f, true).getAlpha() == 0;
+            for (int light = 0; light < 2; ++light)
+                for (float v = 0.05f; v <= 1.0f; v += 0.05f)
+                {
+                    const auto c0 = EqPlot::maskColour (v - 0.05f, light != 0), c1 = EqPlot::maskColour (v, light != 0);
+                    rampOk = rampOk && c1.getAlpha() >= c0.getAlpha() && (v < 0.2f || c1.getRed() >= c0.getRed());
+                }
+            const auto lowC = EqPlot::maskColour (0.2f, false), highC = EqPlot::maskColour (1.0f, false);
+            check1 ("  colour ramp: transparent at 0, then indigo -> magenta -> pink / red, growing steadily (both themes)",
+                    rampOk && lowC.getBlue() > lowC.getRed() && highC.getRed() > highC.getBlue());
+            // in the rendered editor the colour reaches from the top to the bottom of the graph in that column
+            const auto shot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            const auto origin = ed->getLocalPoint (&plot, plot.getGraphArea().getPosition()).toInt();
+            const int sx = origin.x + strongest, sx0 = origin.x + colAt (9000.0f);
+            const int yTop = origin.y + 3, yBot = origin.y + roundToInt (plot.getGraphArea().getHeight()) - 4;
+            const auto bg = paletteFor (currentTheme()).bg;
+            auto tinted = [&] (Colour c) { return std::abs ((int) c.getRed() - (int) bg.getRed()) + std::abs ((int) c.getGreen() - (int) bg.getGreen()) + std::abs ((int) c.getBlue() - (int) bg.getBlue()) > 60; };
+            say ("  rendered pixels: masked column top " + shot.getPixelAt (sx, yTop).toDisplayString (false) + ", bottom " + shot.getPixelAt (sx, yBot).toDisplayString (false)
+                 + "; 9 kHz top " + shot.getPixelAt (sx0, yTop).toDisplayString (false) + "; background " + bg.toDisplayString (false));
+            check1 ("  rendered: the masked column is coloured at the very top and at the very bottom of the graph", tinted (shot.getPixelAt (sx, yTop)) && tinted (shot.getPixelAt (sx, yBot)));
+            check1 ("  rendered: the top of an unmasked column (9 kHz) is plain background", ! tinted (shot.getPixelAt (sx0, yTop)));
+        }
+
+        // cut this track where they collide: post EQ masking drops below pre EQ, and what the EQ took away shows pale
         setP (bp (2, "gT"), -12.0f); setP (bp (2, "gN"), -12.0f); setP (bp (2, "qT"), 0.6f); setP (bp (2, "qN"), 0.6f);
         runAudio (5.0, procB.get(), 2.0f);
         settle();
@@ -570,6 +614,18 @@ int main (int argc, char* argv[])
         say ("  after a -12 dB cut at 300 Hz: pre EQ " + String (pre2, 2) + ", post EQ " + String (post2, 2));
         check1 ("  after a -12 dB cut at 300 Hz: post EQ masking well below pre EQ", pre2 > 0.2f && post2 < pre2 * 0.6f);
         savePng (*ed, File (prefix + "_masking_cut.png"));
+        {
+            const auto& img = plot.testMaskImage();
+            const auto& post = plot.testMaskColumns (1);
+            const auto& pre = plot.testMaskColumns (0);
+            int x = 0;      // the column where the EQ removed the most masking
+            for (int k = 0; k < (int) post.size(); ++k) if (pre[(size_t) k] - post[(size_t) k] > pre[(size_t) x] - post[(size_t) x]) x = k;
+            const auto c = img.getPixelAt (x, 0);
+            say ("  column where the EQ removed the most: pre " + String (pre[(size_t) x], 2) + ", post " + String (post[(size_t) x], 2) + ", colour " + c.toDisplayString (true));
+            check1 ("  display: what the EQ took away is still shown, pale (low saturation) instead of in the ramp colour",
+                    pre[(size_t) x] - post[(size_t) x] > 0.2f && c.getFloatAlpha() > 0.15f
+                        && c.getSaturation() < EqPlot::maskColour (pre[(size_t) x], true).getSaturation() * 0.75f);
+        }
 
         press (plot.getMaskDirButton());
         check ("  direction button: Reference masks this track", get (pid::maskDir), 1.0f, 0.0f);
@@ -583,11 +639,11 @@ int main (int argc, char* argv[])
         plot.getMaskTypeButton().setIndex (0);
         runAudio (1.0, procB.get(), 2.0f);
         settle();
-        savePng (*ed, File (prefix + "_masking_realtime.png"));
+        check1 ("  Realtime: colour bands from the current amounts", plot.testMaskImage().isValid());
         plot.getMaskTypeButton().setIndex (1);
         runAudio (1.0, procB.get(), 2.0f);
         settle();
-        savePng (*ed, File (prefix + "_masking_histogram.png"));
+        check1 ("  Histogram: colour bands from the averaged amounts", plot.testMaskImage().isValid());
         plot.getMaskTypeButton().setIndex (2);
 
         setP (pid::maskSens, 1.0f);
@@ -606,6 +662,7 @@ int main (int argc, char* argv[])
         runAudio (0.5);
         settle();
         check1 ("  reference instance deleted: no reference, editor still running", plot.getMaskRefButton().getButtonText() != nameB);
+        check1 ("  ... and no colour bands", ! plot.testMaskImage().isValid());
         procB = std::make_unique<FxAudioProcessor>();
         procB->setPlayConfigDetails (2, 2, sr, block);
         procB->prepareToPlay (sr, block);
@@ -917,6 +974,25 @@ int main (int argc, char* argv[])
     settle();
     savePng (*ed, File (prefix + "_dark.png"));
     check ("curve: HP at 35 Hz, 24 dB/oct reads -19.4 dB at 20 Hz (Tonal)", plot.testCurveDb (kN, 20.0f), -19.4f, 0.6f);
+
+    // masking pictures: this track (drums + bass, with a cut in the low mids) against the pad, three analysis types
+    auto maskingPictures = [&] (const String& theme)
+    {
+        showcase();
+        setP (pid::maskOn, 1.0f); setP (pid::maskRef, (float) (procB->getSlotIndex() + 2)); setP (pid::maskSens, 60.0f); setP (pid::maskDir, 0.0f);
+        setP (bp (2, "gT"), -8.0f); setP (bp (2, "gN"), -8.0f); setP (bp (2, "qT"), 0.7f); setP (bp (2, "qN"), 0.7f);
+        const char* names[3] = { "realtime", "histogram", "both" };
+        for (int t = 0; t < 3; ++t)
+        {
+            setP (pid::maskType, (float) t);
+            runAudio (t == 0 ? 5.0 : 1.5, procB.get(), 2.0f);
+            settle();
+            savePng (*ed, File (prefix + "_masking_" + theme + "_" + names[t] + ".png"));
+        }
+        setP (pid::maskOn, 0.0f);
+        showcase();
+    };
+    maskingPictures ("dark");
     view.settingsMenuChosen (1);
     settle();
     {
@@ -927,13 +1003,7 @@ int main (int argc, char* argv[])
     settle();
     savePng (*ed, File (prefix + "_sakura.png"));
 
-    // masking picture in Sakura: this track against the pad
-    setP (pid::maskOn, 1.0f); setP (pid::maskRef, (float) (procB->getSlotIndex() + 2)); setP (pid::maskSens, 60.0f);
-    setP (bp (2, "gT"), -8.0f); setP (bp (2, "gN"), -8.0f); setP (bp (2, "qT"), 0.7f); setP (bp (2, "qN"), 0.7f);
-    runAudio (5.0, procB.get(), 2.0f);
-    settle();
-    savePng (*ed, File (prefix + "_masking_sakura.png"));
-    setP (pid::maskOn, 0.0f);
+    maskingPictures ("sakura");
 
     // mono instance: pan controls are not offered
     {

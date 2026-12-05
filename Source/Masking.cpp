@@ -68,6 +68,13 @@ void Registry::release (int i)
     slots[i].maskingOn.store (false);
     owners[i] = nullptr;
     names[i] = {};
+    // tracking bypass belongs to the instances that are there: with the last one gone (project closed) it is over,
+    // so the next project in the same host process does not start out bypassed
+    bool any = false;
+    for (auto& s : slots)
+        any = any || s.used.load();
+    if (! any)
+        tracking.store (false);
 }
 
 void Registry::setName (int i, const juce::String& name)

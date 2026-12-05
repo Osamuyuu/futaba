@@ -26,7 +26,11 @@ ValueField::ValueField (juce::AudioProcessorValueTreeState& s, const juce::Strin
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
 }
 
-ValueField::~ValueField() = default;
+ValueField::~ValueField()
+{
+    if (dragging)       // closed in the middle of a drag: the host must not be left with an open gesture
+        attachment.endGesture();
+}
 
 juce::String ValueField::getShownText() const
 {

@@ -63,6 +63,7 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
       pan (p.apvts, pid::mpT, pid::mpN),
       scale (p.apvts, pid::sclT, pid::sclN),
       phase (p.apvts, pid::phase, juce::String::fromUTF8 (u8"Ø Phase")),
+      delta (p.apvts, pid::delta, "Delta"),
       bypass (p.apvts, pid::bypass, "Plug-in"),
       eqBypass (p.apvts, pid::eqbyp, "EQ"),
       proc (p)
@@ -86,6 +87,8 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     gdPopout.onClick = [this] { if (onGdPopout) onGdPopout(); };
     panModeButton.onClick = [this] { setPlainGesture (pMpMode, plainValue (pMpMode) > 0.5f ? 0.0f : 1.0f); };
     tracking.onClick = [this] { proc.setTrackingBypass (pTrk->getValue() < 0.5f); };
+    matchButton.setButtonText ("-");
+    matchButton.onClick = [this] { proc.applyLevelMatch(); };
     // moving Range off "-" switches the global dynamics on
     range.onUserChange = [this]
     {
@@ -101,16 +104,18 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     setHint (gdPopout, ko (u8"Global Dynamics 상세(Pre/Post, Key, Thresh, Knee, Ratio, Attack, Release) 열기·닫기"));
     setHint (panModeButton, ko (u8"PAN ↔ M/S 전환 — PAN: 스트림 전체의 좌우 밸런스 / M/S: 스트림 전체의 스테레오 폭 (스테레오 트랙에서만)"));
     setHint (phase, ko (u8"Phase Invert — 출력 위상 반전"));
+    setHint (delta, ko (u8"Delta — 이 플러그인이 바꾼 소리만 듣기 (출력 − 원음). 아무것도 안 건드렸으면 무음. 확인 후 꼭 다시 끄세요"));
+    setHint (matchButton, ko (u8"Match — 표시 값 = EQ 전후 음량 차이(최근 약 3초 평균). 누르면 Output T·Tn을 그만큼 반대로 옮겨 전후 음량을 맞춥니다"));
     setHint (bypass, ko (u8"Plug-in Bypass — 전체 바이패스 (레이턴시는 유지되어 켜고 꺼도 타이밍이 밀리지 않음)"));
     setHint (eqBypass, ko (u8"EQ Bypass — 밴드만 끄고 마스터(출력·글로벌 다이내믹스·팬)는 유지"));
     setHint (tracking, ko (u8"Tracking Bypass — 이 프로젝트의 모든 Futaba를 한 번에 바이패스하고 레이턴시를 0으로 (녹음·오버더빙용). 다시 누르면 전부 복귀"));
     output.describe (ko (u8"Output — EQ 뒤 출력 게인 (−30…+30 dB)"));
     range.describe (ko (u8"Global Dynamics Range — 압축(−)/확장(+) 한도, '-'에서 움직이면 켜짐"));
-    pan.describe (ko (u8"Pan / M/S — 스트림 전체의 좌우 밸런스 또는 폭 (L100 = 왼쪽·Mid만, R100 = 오른쪽·Side만)"));
+    pan.describe (ko (u8"Pan / M/S — 스트림 전체의 좌우 밸런스 또는 폭 (L100 = 왼쪽·Mid, R100 = 오른쪽·Side)"));
     scale.describe (ko (u8"Scale — EQ 곡선(게인·Range) 배율, 100 % = 그대로"));
 
     for (auto* c : std::initializer_list<juce::Component*> { &soloT, &soloN, &gdButton, &gdPopout, &panModeButton, &output, &range, &pan, &scale,
-                                                              &phase, &bypass, &eqBypass, &tracking })
+                                                              &phase, &delta, &bypass, &eqBypass, &tracking, &matchButton })
         addAndMakeVisible (*c);
 }
 
@@ -161,6 +166,11 @@ void MasterPanel::tick (bool fresh, float dt, double now)
         if (proc.engine.clip[s].load())
             clipped[s] = true;
     }
+    // level match: read while audio arrives; no audio (stopped, tracking bypass) = nothing to compare
+    if (fresh)
+        matchValid = proc.getLoudnessChange (matchDb);
+    else
+        matchValid = false;
     repaint (meterArea.expanded (0, 26));
 }
 
@@ -184,6 +194,13 @@ void MasterPanel::refresh()
     tracking.setColour (juce::TextButton::buttonColourId, trk ? p.bypassOn : p.field);
     tracking.setColour (juce::TextButton::textColourOffId, trk ? (p.light ? p.buttonOnText : juce::Colours::white) : p.text);
     bypass.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);
+    delta.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);       // not the normal output: must stand out
+    // a solo leaves only part of the output: the difference would not be the EQ's
+    const bool canMatch = matchValid && solo == 0 && proc.soloBand.load() < 0;
+    matchButton.setEnabled (canMatch);
+    matchButton.setButtonText (! canMatch ? juce::String ("-")
+                               : std::abs (matchDb) < 0.05f ? juce::String ("0.0 dB")
+                                                            : (matchDb > 0.0f ? "+" : "") + juce::String (matchDb, 1) + " dB");
     eqBypass.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);
     gdPopout.setButtonText (juce::String::fromUTF8 (proc.uiGdOpen ? u8"»" : u8"«"));
 }
@@ -192,7 +209,7 @@ void MasterPanel::resized()
 {
     auto r = getLocalBounds().reduced (8, 6);
     const int rowH = 28, labelW = 52;
-    auto bottom = r.removeFromBottom (rowH * 8 + 10);
+    auto bottom = r.removeFromBottom (rowH * 9 + 10);
     r.removeFromTop (40);        // stream names + peak readouts
     r.removeFromTop (12);        // clip indicators
     meterArea = r.withTrimmedBottom (6);
@@ -202,16 +219,17 @@ void MasterPanel::resized()
         clipBox[0] = { cx - 16 - mw, meterArea.getY() - 11, mw, 8 };
         clipBox[1] = { cx + 16, meterArea.getY() - 11, mw, 8 };
     }
-    for (int i = 0; i < 8; ++i)
-        rows[i] = bottom.removeFromTop (i == 6 ? rowH + 6 : rowH).reduced (0, 3);
+    for (int i = 0; i < 9; ++i)
+        rows[i] = bottom.removeFromTop (i == 7 ? rowH + 6 : rowH).reduced (0, 3);
 
     auto solo = rows[0];
     soloT.setBounds (solo.removeFromLeft (solo.getWidth() / 2 - 2));
     solo.removeFromLeft (4);
     soloN.setBounds (solo);
     output.setBounds (rows[1].withTrimmedLeft (labelW));
+    matchButton.setBounds (rows[2].withTrimmedLeft (labelW));
     {
-        auto rr = rows[2];
+        auto rr = rows[3];
         rr.removeFromLeft (labelW - 26);
         gdButton.setBounds (rr.removeFromLeft (24));
         rr.removeFromLeft (2);
@@ -220,20 +238,25 @@ void MasterPanel::resized()
         range.setBounds (rr);
     }
     {
-        auto pr = rows[3];
+        auto pr = rows[4];
         panModeButton.setBounds (pr.removeFromLeft (labelW - 6));
         pr.removeFromLeft (6);
         pan.setBounds (pr);
     }
-    scale.setBounds (rows[4].withTrimmedLeft (labelW));
-    phase.setBounds (rows[5].withTrimmedLeft (labelW));
+    scale.setBounds (rows[5].withTrimmedLeft (labelW));
     {
-        auto br = rows[6].withTrimmedTop (6).withTrimmedLeft (labelW);
+        auto pr = rows[6];
+        phase.setBounds (pr.removeFromLeft (pr.getWidth() / 2 - 2));
+        pr.removeFromLeft (4);
+        delta.setBounds (pr);
+    }
+    {
+        auto br = rows[7].withTrimmedTop (6).withTrimmedLeft (labelW);
         bypass.setBounds (br.removeFromLeft (br.getWidth() * 3 / 5 - 2));
         br.removeFromLeft (4);
         eqBypass.setBounds (br);
     }
-    tracking.setBounds (rows[7]);
+    tracking.setBounds (rows[8]);
 }
 
 void MasterPanel::paint (juce::Graphics& g)
@@ -247,11 +270,12 @@ void MasterPanel::paint (juce::Graphics& g)
     g.setFont (uiFont (12.5f, true));
     g.setColour (p.textDim);
     g.drawText ("OUTPUT", rows[1].withWidth (50), juce::Justification::centredLeft, false);
-    g.drawText ("RNG", rows[2].withWidth (24), juce::Justification::centredLeft, false);
-    g.drawText ("SCALE", rows[4].withWidth (50), juce::Justification::centredLeft, false);
-    g.drawText ("BYPASS", rows[6].withTrimmedTop (6).withWidth (50), juce::Justification::centredLeft, false);
+    g.drawText ("MATCH", rows[2].withWidth (50), juce::Justification::centredLeft, false);
+    g.drawText ("RNG", rows[3].withWidth (24), juce::Justification::centredLeft, false);
+    g.drawText ("SCALE", rows[5].withWidth (50), juce::Justification::centredLeft, false);
+    g.drawText ("BYPASS", rows[7].withTrimmedTop (6).withWidth (50), juce::Justification::centredLeft, false);
     g.setColour (p.line);
-    g.drawHorizontalLine (rows[6].getY() + 1, 8.0f, (float) getWidth() - 8.0f);
+    g.drawHorizontalLine (rows[7].getY() + 1, 8.0f, (float) getWidth() - 8.0f);
 
     // meters
     const int mw = clipBox[0].getWidth();

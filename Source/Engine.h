@@ -37,6 +37,7 @@ struct EngineParams
     double masterPan[2] {};                        // -1 .. +1
     double scale[2] { 1.0, 1.0 };
     bool bypass = false, eqBypass = false;
+    bool delta = false;                            // output minus the (delayed) input: only what the plug-in changes
     int soloBand = -1, soloBandSrc = TriBoth;
 };
 
@@ -85,6 +86,12 @@ public:
     std::atomic<float> peak[2] {}, rms[2] {};
     std::atomic<bool> clip[2] {};
     std::atomic<float> gdGainDb[2] {};
+    /** K-weighted mean square (ITU-R BS.1770 weighting, the last 3 s or so) of the delayed input and of the processed
+        output before Bypass and Delta: what Level Match compares. */
+    std::atomic<float> loudIn { 0.0f }, loudOut { 0.0f };
+    /** Written by Level Match after it moved the Output gains: the factor the output energy just changed by, so
+        the reading is right at once instead of a second later (and a second click cannot correct twice). */
+    std::atomic<float> loudOutRescale { 1.0f };
     std::atomic<float> bandDynDb[kNumBands][2] {};
     AnalysisRing rings[kNumRings];
 
@@ -158,10 +165,16 @@ private:
     int gdHold[2] {};
 
     // master
-    Smooth mtx[2][4], mute[2], soloMix, phaseG, bypassMix;
-    double mtxPrev[2][4] {}, mutePrev[2] {}, soloPrev = 0.0, phasePrev = 1.0, bypassPrev = 0.0;
+    Smooth mtx[2][4], mute[2], soloMix, phaseG, bypassMix, deltaMix;
+    double mtxPrev[2][4] {}, mutePrev[2] {}, soloPrev = 0.0, phasePrev = 1.0, bypassPrev = 0.0, deltaPrev = 0.0;
     Filt2 soloF;
     double msAcc[2] {};
+
+    // level match: K-weighting (shelf, then high pass) for the input and the output
+    Filt2 kIn[2], kOut[2];
+    static constexpr int kLoudBlocks = 8;           // x 0.4 s: the last 3.2 s, and nothing older
+    double loudRing[2][kLoudBlocks] {}, loudCur[2] {};
+    int loudLen = 19200, loudCount = 0, loudIdx = 0, loudFilled = 0;
 
     // sidechain delay (aligns the external key with the delayed streams)
     std::vector<double> scRing[2];

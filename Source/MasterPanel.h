@@ -35,13 +35,15 @@ public:
 
     juce::TextButton soloT { "Solo T" }, soloN { "Solo Tn" }, gdButton { "G" }, gdPopout, panModeButton { "PAN" };
     PairField output, range, pan, scale;
-    ParamToggle phase, bypass, eqBypass;
-    juce::TextButton tracking { "Tracking Bypass" };
+    ParamToggle phase, delta, bypass, eqBypass;
+    juce::TextButton tracking { "Tracking Bypass" }, matchButton;
     std::function<void()> onGdPopout;
 
     float testPeak (int s) const noexcept { return level[s]; }
     float testRms (int s) const noexcept { return rmsDb[s]; }
     bool testClip (int s) const noexcept { return clipped[s]; }
+    bool testMatchValid() const noexcept { return matchValid; }
+    float testMatchDb() const noexcept { return matchDb; }
     juce::Rectangle<int> getClipArea (int s) const noexcept { return clipBox[s]; }
 
 private:
@@ -53,8 +55,9 @@ private:
     juce::RangedAudioParameter* pTrk = nullptr;
     float level[2] { -100.0f, -100.0f }, hold[2] { -100.0f, -100.0f }, rmsDb[2] { -100.0f, -100.0f }, gdDb[2] {};
     double holdUntil[2] {};
-    bool clipped[2] {};
-    juce::Rectangle<int> meterArea, clipBox[2], rows[8];
+    bool clipped[2] {}, matchValid = false;
+    float matchDb = 0.0f;
+    juce::Rectangle<int> meterArea, clipBox[2], rows[9];
 };
 
 } // namespace fx

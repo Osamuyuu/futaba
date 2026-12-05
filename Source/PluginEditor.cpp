@@ -74,8 +74,8 @@ MainView::MainView (FxAudioProcessor& p)
     setHint (saveButton, ko (u8"Save — 저장 / 다른 이름으로 저장 / 파일로 저장 / 파일에서 불러오기 / 가져오기(Import)"));
     setHint (undoButton, ko (u8"Undo — 마지막 변경 되돌리기"));
     setHint (redoButton, ko (u8"Redo — 되돌린 변경 다시 적용"));
-    setHint (aButton, ko (u8"A — 비교용 설정 A (프로젝트에는 저장되지 않는 임시 슬롯)"));
-    setHint (bButton, ko (u8"B — 비교용 설정 B"));
+    setHint (aButton, ko (u8"A — 비교용 설정 A. A/B는 소리 설정만 바꿉니다 (Bypass·Solo·Delta·Analyzer·Masking은 그대로)"));
+    setHint (bButton, ko (u8"B — 비교용 설정 B. 두 슬롯 모두 프로젝트와 함께 저장됩니다"));
     setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽(A↔B) 슬롯에 복사"));
     setHint (analyzerButton, ko (u8"Analyzer — 스펙트럼 분석기 켜기/끄기"));
     setHint (analyzerMenu, ko (u8"Analyzer 옵션 — Source(All / Split / Transient / Tonal), Routing(Pre / Post), Resolution, Decay, Freeze"));
@@ -308,13 +308,18 @@ void MainView::closeSaveOverlay() { saveOverlay.reset(); }
 
 juce::String MainView::hintFor (juce::Component* c) const
 {
+   #if JUCE_MAC
+    const bool mac = true;
+   #else
+    const bool mac = false;
+   #endif
     for (auto* x = c; x != nullptr && x != this; x = x->getParentComponent())
     {
         if (x == &plot)
-            return plot.getHint();
+            return keyNames (plot.getHint(), mac);
         const auto& props = x->getProperties();
         if (props.contains ("hint"))
-            return props["hint"].toString();
+            return keyNames (props["hint"].toString(), mac);
     }
     return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다   초록 = Transient(순간적인 소리)   파랑 = Tonal(지속되는 소리)");
 }

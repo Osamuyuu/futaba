@@ -39,13 +39,13 @@ namespace pid
     const juce::String source ("source"), srclock ("srclock"), sep ("sep"), decay ("decay"), smooth ("smooth"), solo ("solo");
     const juce::String gdOn ("gd_on"), gdPre ("gd_pre"), gdKey ("gd_key");
     const juce::String outT ("outT"), outN ("outN"), phase ("phase"), mpmode ("mpmode"), mpT ("mpT"), mpN ("mpN"),
-                       sclT ("sclT"), sclN ("sclN"), bypass ("bypass"), eqbyp ("eqbyp"), trkbyp ("trkbyp");
+                       sclT ("sclT"), sclN ("sclN"), bypass ("bypass"), eqbyp ("eqbyp"), trkbyp ("trkbyp"), delta ("delta");
     const juce::String maskOn ("mask_on"), maskType ("mask_type"), maskSens ("mask_sens"), maskDir ("mask_dir"), maskRef ("mask_ref");
     const juce::String anOn ("an_on"), anSrc ("an_src"), anRoute ("an_route"), anRes ("an_res"), anDecay ("an_decay"), anFreeze ("an_freeze");
 
     bool isGlobal (const juce::String& id)
     {
-        return id == bypass || id == eqbyp || id == trkbyp || id == srclock || id == solo
+        return id == bypass || id == eqbyp || id == trkbyp || id == srclock || id == solo || id == delta
             || id.startsWith ("mask_") || id.startsWith ("an_");
     }
 }
@@ -153,9 +153,9 @@ namespace
         l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, 1 }, name, items, def,
                                                              juce::AudioParameterChoiceAttributes().withAutomatable (automatable)));
     }
-    void addBool (Layout& l, const juce::String& id, const juce::String& name, bool def, bool automatable = true)
+    void addBool (Layout& l, const juce::String& id, const juce::String& name, bool def, bool automatable = true, int versionHint = 1)
     {
-        l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, def,
+        l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, versionHint }, name, def,
                                                            juce::AudioParameterBoolAttributes().withAutomatable (automatable)));
     }
 }
@@ -259,6 +259,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     addChoice (l, pid::anRes, "Analyzer Resolution", { "Best for Time", "Better for Time", "Better for Frequency", "Best for Frequency" }, 2, false);
     addChoice (l, pid::anDecay, "Analyzer Decay", { "Very Fast", "Fast", "Medium", "Slow" }, 2, false);
     addBool (l, pid::anFreeze, "Analyzer Freeze", false, false);
+
+    // added in 1.1.0 (version hint 2: after the parameters above for hosts that go by position)
+    addBool (l, pid::delta, "Delta", false, true, 2);
 
     return l;
 }

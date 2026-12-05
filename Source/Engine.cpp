@@ -64,6 +64,32 @@ void Engine::prepare (double sampleRate, int numChannels)
     anPre.prepare (sr);
     anPost.prepare (sr);
     anSc.prepare (sr);
+
+    // K-weighting of ITU-R BS.1770 for any sample rate: the two analogue prototypes, bilinear-transformed
+    {
+        const double pi = juce::MathConstants<double>::pi;
+        Biquad shelf, hp;
+        {
+            const double K = std::tan (pi * 1681.974450955533 / sr), Q = 0.7071752369554196;
+            const double Vh = std::pow (10.0, 3.999843853973347 / 20.0), Vb = std::pow (Vh, 0.4996667741545416);
+            const double a0 = 1.0 + K / Q + K * K;
+            shelf.b0 = (Vh + Vb * K / Q + K * K) / a0;
+            shelf.b1 = 2.0 * (K * K - Vh) / a0;
+            shelf.b2 = (Vh - Vb * K / Q + K * K) / a0;
+            shelf.a1 = 2.0 * (K * K - 1.0) / a0;
+            shelf.a2 = (1.0 - K / Q + K * K) / a0;
+        }
+        {
+            const double K = std::tan (pi * 38.13547087602444 / sr), Q = 0.5003270373238773;
+            const double a0 = 1.0 + K / Q + K * K;
+            hp.b0 = 1.0; hp.b1 = -2.0; hp.b2 = 1.0;
+            hp.a1 = 2.0 * (K * K - 1.0) / a0;
+            hp.a2 = (1.0 - K / Q + K * K) / a0;
+        }
+        kIn[0].c = kOut[0].c = shelf;
+        kIn[1].c = kOut[1].c = hp;
+        loudLen = juce::jmax (1, juce::roundToInt (0.4 * sr));
+    }
     reset();
 }
 
@@ -105,7 +131,19 @@ void Engine::reset()
     soloMix.snap();   soloPrev = soloMix.cur;
     phaseG.snap();    phasePrev = phaseG.cur;
     bypassMix.snap(); bypassPrev = bypassMix.cur;
+    deltaMix.snap();  deltaPrev = deltaMix.cur;
     soloF.reset();
+    for (int k = 0; k < 2; ++k)
+    {
+        kIn[k].reset();
+        kOut[k].reset();
+        loudCur[k] = 0.0;
+        for (auto& v : loudRing[k])
+            v = 0.0;
+    }
+    loudCount = loudIdx = loudFilled = 0;
+    loudIn.store (0.0f, std::memory_order_relaxed);
+    loudOut.store (0.0f, std::memory_order_relaxed);
     anPre.reset();
     anPost.reset();
     anSc.reset();
@@ -208,6 +246,7 @@ void Engine::setParams (const EngineParams& np) noexcept
     mute[kN].tgt = mu[kN];
     phaseG.tgt = p.phase ? -1.0 : 1.0;
     bypassMix.tgt = p.bypass ? 1.0 : 0.0;
+    deltaMix.tgt = p.delta ? 1.0 : 0.0;
 }
 
 const double* const* Engine::keySignal (int key, int s) const noexcept
@@ -483,6 +522,7 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
         }
     }
 
+    double sqIn = 0.0, sqOut = 0.0;      // K-weighted energy of this slice, the channels added up
     const double* second = nCh > 1 ? delayed[1] : nullptr;
     rings[RingPreAll].push (delayed[0], second, n);
     rings[RingPreT].push (sT[0], nCh > 1 ? sT[1] : nullptr, n);
@@ -531,9 +571,11 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
         soloMix.step (smoothA);
         phaseG.step (smoothA);
         bypassMix.step (smoothA);
-        double so = soloPrev, ph = phasePrev, by = bypassPrev;
-        const double sod = (soloMix.cur - soloPrev) * inv, phd = (phaseG.cur - phasePrev) * inv, byd = (bypassMix.cur - bypassPrev) * inv;
-        soloPrev = soloMix.cur; phasePrev = phaseG.cur; bypassPrev = bypassMix.cur;
+        deltaMix.step (smoothA);
+        double so = soloPrev, ph = phasePrev, by = bypassPrev, de = deltaPrev;
+        const double sod = (soloMix.cur - soloPrev) * inv, phd = (phaseG.cur - phasePrev) * inv, byd = (bypassMix.cur - bypassPrev) * inv,
+                     ded = (deltaMix.cur - deltaPrev) * inv;
+        soloPrev = soloMix.cur; phasePrev = phaseG.cur; bypassPrev = bypassMix.cur; deltaPrev = deltaMix.cur;
         const bool soloing = soloMix.cur > 0.0 || so > 0.0;
         if (! soloing)
             soloF.reset();
@@ -558,15 +600,53 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
                     out[1] += orr * mu0[s];
                 }
             }
-            so += sod; ph += phd; by += byd;
+            so += sod; ph += phd; by += byd; de += ded;
             for (int c = 0; c < nCh; ++c)
             {
                 double w = out[c];
                 if (soloing)
                     w += so * (soloF.tick (w, c) - w);
                 w *= ph;
-                io[c][i] = w + by * (delayed[c][i] - w);
+                const double dry = delayed[c][i];
+                const double ki = kIn[1].tick (kIn[0].tick (dry, c), c), ko = kOut[1].tick (kOut[0].tick (w, c), c);
+                sqIn += ki * ki;
+                sqOut += ko * ko;
+                w -= de * dry;                           // Delta: what is left is the change the plug-in makes
+                io[c][i] = w + by * (dry - w);
             }
+        }
+    }
+
+    // ---- level match: K-weighted energy before and after over the last 3 s or so, kept in 0.4 s pieces so that
+    // what is older (other settings, another passage) is gone completely instead of fading for a long time
+    {
+        const float rescale = loudOutRescale.exchange (1.0f, std::memory_order_relaxed);
+        if (rescale != 1.0f)
+        {
+            loudCur[1] *= (double) rescale;
+            for (auto& v : loudRing[1])
+                v *= (double) rescale;
+        }
+        loudCur[0] += sqIn;
+        loudCur[1] += sqOut;
+        loudCount += n;
+        double sum[2] = { loudCur[0], loudCur[1] };
+        for (int k = 0; k < 2; ++k)
+            for (auto v : loudRing[k])
+                sum[k] += v;
+        const double samples = (double) loudFilled * (double) loudLen + (double) loudCount;
+        // (no reading from less than one piece: a few milliseconds say nothing about the loudness)
+        loudIn.store (loudFilled > 0 ? (float) (sum[0] / samples) : 0.0f, std::memory_order_relaxed);
+        loudOut.store (loudFilled > 0 ? (float) (sum[1] / samples) : 0.0f, std::memory_order_relaxed);
+        if (loudCount >= loudLen)
+        {
+            // (a piece can run a slice over its nominal length: close enough for a mean)
+            loudRing[0][loudIdx] = loudCur[0];
+            loudRing[1][loudIdx] = loudCur[1];
+            loudIdx = (loudIdx + 1) % kLoudBlocks;
+            loudFilled = juce::jmin (kLoudBlocks, loudFilled + 1);
+            loudCur[0] = loudCur[1] = 0.0;
+            loudCount = 0;
         }
     }
 

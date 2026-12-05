@@ -1,6 +1,6 @@
 """Measures the built plug-in (VST3 or AU) through TestHost and checks it against expected values.
 usage: python tests/check.py <TestHost executable> <Futaba.vst3 | Futaba.component> <work dir> [section ...]
-Sections: null split eq dyn gdyn pan tracking masking state robust cpu
+Sections: null split eq dyn gdyn pan tracking masking listen state robust cpu
 Everything is written to the work dir only."""
 import os, re, subprocess, sys
 import numpy as np
@@ -579,6 +579,74 @@ if want('masking'):
     ok = 're-created 25 times' in log and 'non-finite samples 0' in log
     check('instance 2 deleted and re-created 25 times while instance 1 reads it: host finished', 1.0 if ok else 0.0, '= 1', ok, '')
 
+# ================================================================ Delta and Level Match (1.1.0)
+if want('listen'):
+    print('[listen] Delta = output minus input; Level Match reads the loudness before and after')
+    x = 0.2 * rng.standard_normal((SR * 2, 2))
+    y, log = run(x, ['Delta=@1'])
+    v = db(np.abs(y).max())
+    check('Delta with nothing dialled in: output peak', v, '<= -120', v <= -120)
+    pk = ['B3 Active=@1', 'B3 Freq=1000', 'B3 Gain T=9', 'B3 Gain Tn=9', 'B3 Q T=2', 'B3 Q Tn=2']
+    H, fr = impulse_response(pk + ['Delta=@1'])
+    A = analytic('Peak', 12, 1000, 9, 2.0, SR, fr) - 1.0
+    m = (fr >= 20) & (fr <= 20000)
+    e = np.abs(H[m] - A[m]).max()
+    check('Delta, Peak +9 dB at 1 kHz: response against (filter - 1), largest error', e, '<= 0.01', e <= 0.01, '(linear)')
+    y1, log = run(x, pk)
+    y2, _ = run(x, pk + ['Delta=@1'])
+    lat = latency(log)
+    v = db(np.abs(y1[lat:] - y2[lat:] - x[:len(x) - lat]).max())
+    check('Delta: normal output - Delta output = the delayed input', v, '<= -120', v <= -120)
+    y, _ = run(x, pk + ['Delta=@1', 'Bypass=@1'])
+    v = null_depth(x, y, lat)
+    check('Delta with Plug-in Bypass on: the input passes (bypass wins)', v, '<= -120', v <= -120)
+    y, _ = run(st(tone(200, -12, 3)), pk, extra=['--change', '1.5', 'Delta=@1'])
+    d2 = np.abs(np.diff(y[:, 0], 2))
+    # the tone itself is the yardstick: Delta leaves something far smaller, so the click is measured against the tone before
+    own = d2[int(1.0 * SR):int(1.3 * SR)].max()
+    jump = d2[int(1.4 * SR):int(1.8 * SR)].max()
+    check('Delta switched on during a 200 Hz tone: second difference re steady tone', jump / own, '<= 3', jump / own <= 3, 'x')
+
+    diag = os.path.join(WORK, 'diag_l'); os.makedirs(diag, exist_ok=True)
+
+    def loud(sig, params=(), sr=SR):
+        for f in os.listdir(diag):
+            os.remove(os.path.join(diag, f))
+        host([(sig, list(params), None)], ['--diag', diag], sr)
+        return read_diag(os.path.join(diag, 'diag_0.txt'))['loudness']      # valid, in dB, out dB, change dB
+
+    # (the reading covers the last 3 s or so)
+    # K-weighting of ITU-R BS.1770-4, the published 48 kHz coefficients (not the plug-in's formulas)
+    def kweight(a):
+        a = lfilter([1.53512485958697, -2.69169618940638, 1.19839281085285], [1.0, -1.69065929318241, 0.73248077421585], a, axis=0)
+        return lfilter([1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621], a, axis=0)
+    for name, sig in (('pink-ish noise', np.cumsum(rng.standard_normal((SR * 16, 2)), 0) * 0.002 + 0.05 * rng.standard_normal((SR * 16, 2))),
+                      ('80 Hz tone', st(tone(80, -14, 16))), ('6 kHz tone', st(tone(6000, -14, 16)))):
+        sig = sig - sig.mean(0)
+        L = loud(sig)
+        k = kweight(sig)[SR * 6:]
+        want_db = 10 * np.log10(np.mean(k ** 2, 0).sum())
+        check(f'Level Match, {name}: input loudness against BS.1770 K-weighting', L[1] - want_db, 'within 0.3', abs(L[1] - want_db) <= 0.3)
+        check(f'  nothing dialled in: change', L[3], 'within 0.02', L[0] == 1 and abs(L[3]) <= 0.02)
+    for sr in (44100, 96000):
+        L = loud(st(tone(1000, -20, 20, sr)), sr=sr)
+        check(f'Level Match at {sr} Hz: 1 kHz tone at -20 dBFS reads -20 + 0.69 dB', L[1], 'within 0.05 of -19.31', abs(L[1] + 19.309) <= 0.05)
+    L = loud(0.2 * rng.standard_normal((SR * 16, 2)), ['Output T=6', 'Output Tn=6'])
+    check('Level Match, Output +6 dB on both streams: change', L[3], 'within 0.05 of 6', abs(L[3] - 6.0) <= 0.05)
+    n6 = 0.2 * rng.standard_normal((SR * 16, 2))
+    L = loud(n6, ['B1 Active=@1', 'B1 Freq=200', 'B1 Gain T=12', 'B1 Gain Tn=12'])
+    b_, a_ = rbj('ls', 200, 12, 1 / np.sqrt(2), SR)
+    kx, ky = kweight(n6)[SR * 6:], kweight(lfilter(b_, a_, n6, axis=0))[SR * 6:]
+    want_db = 10 * np.log10(np.mean(ky ** 2, 0).sum() / np.mean(kx ** 2, 0).sum())
+    check('Level Match, Low Shelf +12 dB at 200 Hz on white noise: change against the K-weighted filter gain', L[3] - want_db, 'within 0.3',
+          abs(L[3] - want_db) <= 0.3)
+    L1 = loud(n6, ['B1 Active=@1', 'B1 Freq=200', 'B1 Gain T=12', 'B1 Gain Tn=12', 'Bypass=@1'])
+    L2 = loud(n6, ['B1 Active=@1', 'B1 Freq=200', 'B1 Gain T=12', 'B1 Gain Tn=12', 'Delta=@1'])
+    check('  the reading does not depend on Bypass or Delta', max(abs(L1[3] - L[3]), abs(L2[3] - L[3])), '<= 0.05',
+          max(abs(L1[3] - L[3]), abs(L2[3] - L[3])) <= 0.05)
+    L = loud(np.zeros((SR * 2, 2)))
+    check('Level Match with silence in: no reading', L[0], '= 0', L[0] == 0, '')
+
 # ================================================================ state / automation
 if want('state'):
     print('[state] state round trip, parameter jumps')
@@ -587,7 +655,7 @@ if want('state'):
          'B2 Active=@1', 'B2 Type=Tilt Shelf', 'B2 Slope=24 dB/oct', 'B2 Gain T=4.5', 'B2 Gain Tn=-3', 'B2 Q T=2.2', 'B2 Dynamics=Tonal',
          'B2 Range Tn=-7', 'B2 Attack Tn=12 ms', 'B2 Release Tn=1.2 s', 'B2 Key Source=External', 'B2 Key Width=Full Spectrum', 'B2 Pan Mode=Side',
          'B4 Pan T=L30', 'Global Dyn=Transient', 'Global Dyn Range T=-9', 'Global Dyn Knee T=18', 'Global Dyn Routing=Post', 'Output T=-2.5',
-         'Master Pan Mode=M/S', 'EQ Scale Tn=150', 'Masking=@1', 'Analyzer Source=Tonal']
+         'Master Pan Mode=M/S', 'EQ Scale Tn=150', 'Masking=@1', 'Analyzer Source=Tonal', 'Delta=@1']
     _, log = run(x, p, extra=['--state'])
     line = [l for l in log.splitlines() if l.startswith('state round trip')][0]
     print('   ' + line)
@@ -631,6 +699,17 @@ if want('robust'):
         y, log = run(x, ext, extra=['--random', '--block', '2048'], sr=sr)
         ok = 'non-finite samples 0' in log
         check(f'every control at an extreme, {sr} Hz, random blocks: finite output', 1.0 if ok else 0.0, '= 1', ok, '')
+    # a NaN, an infinity and an absurdly large sample (a plug-in misbehaving before this one) must not stay
+    x = 0.2 * rng.standard_normal((SR * 4, 2))
+    bad = x.copy()
+    bad[SR, 0] = np.nan; bad[SR + 5, 1] = np.inf; bad[SR + 9, 0] = 1e30; bad[SR + 11, 1] = -np.inf
+    y, log = run(bad, ['B3 Active=@1', 'B3 Gain T=6', 'B3 Gain Tn=6', 'B3 Dynamics=Both', 'B3 Range T=-6', 'B3 Range Tn=-6'])
+    nf = int(np.sum(~np.isfinite(y)))
+    check('NaN / Inf / 1e30 input samples: non-finite output samples', nf, '= 0', nf == 0, '')
+    y, log = run(bad)
+    lat = latency(log)
+    v = db(np.abs(y[lat + 2 * SR:] - x[2 * SR:len(x) - lat]).max()) if np.all(np.isfinite(y)) else 0.0
+    check('  one second later the output is the input again: null', v, '<= -120', v <= -120)
     x1 = 0.3 * rng.standard_normal((44100, 2)); x2 = 0.3 * rng.standard_normal((96000 * 2, 2))
     f2, o2 = os.path.join(WORK, 'then_in.wav'), os.path.join(WORK, 'then_out.wav')
     sf.write(f2, x2, 96000, subtype='FLOAT')

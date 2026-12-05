@@ -18,6 +18,7 @@ public:
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     void processBlock (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
@@ -51,6 +52,7 @@ public:
     // edit is in the history the moment it ends and cannot slip into the next step or be missed by Undo.
     void flushEdits();
     void beginUserAction();          // on mouse down: finish what is pending, start a new undo step
+    int getUserActionCount() const noexcept { return userActions; }   // goes up with every beginUserAction()
     void endUserAction();            // on mouse up: the edit just made is now undoable
     void undo();
     void redo();
@@ -67,6 +69,12 @@ public:
     bool hasTrackName() const { return trackName.isNotEmpty(); }
     void setInstanceName (const juce::String&);
     void resolvePendingReference();                      // message thread: a saved reference name -> slot
+    void referencePicked() { pendingRefName = {}; }      // the user chose one by hand: stop looking for the saved name
+
+    /** Level Match: what the plug-in does to the loudness right now (dB, K-weighted, the last 3 s or so), and whether
+        there is enough signal to tell. applyLevelMatch() moves both Output gains by the opposite amount. */
+    bool getLoudnessChange (float& db) const noexcept;
+    bool applyLevelMatch();
     /** Reads what masking detection compares: own pre / post levels and the reference's levels.
         False if no (live) reference is selected. */
     bool getMaskingInputs (float* ownPre, float& tonPre, float* ownPost, float& tonPost, float* ref, float& tonRef,
@@ -117,12 +125,13 @@ private:
     std::atomic<float>* rGd[6][2] {};      // r th kn ra at rl
     std::atomic<float>* rOut[2] {}; std::atomic<float>* rPhase = nullptr; std::atomic<float>* rMpMode = nullptr;
     std::atomic<float>* rMp[2] {}; std::atomic<float>* rScl[2] {};
-    std::atomic<float>* rBypass = nullptr; std::atomic<float>* rEqByp = nullptr;
+    std::atomic<float>* rBypass = nullptr; std::atomic<float>* rEqByp = nullptr; std::atomic<float>* rDelta = nullptr;
     std::atomic<float>* rMaskRef = nullptr;
 
     int slotIndex = -1;
     juce::String instanceName, trackName, pendingRefName;
-    std::atomic<bool> wasTracking { false };
+    std::atomic<bool> wasTracking { false }, resetPending { false };
+    int userActions = 0;
     std::vector<double> work[4];
 
     juce::ValueTree abSlot[2];

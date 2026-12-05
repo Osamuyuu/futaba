@@ -84,6 +84,9 @@ EqPlot::EqPlot (FxAudioProcessor& p)
     setWantsKeyboardFocus (false);
 }
 
+// the editor can be closed in the middle of a drag: end the gestures and the momentary solo with it
+EqPlot::~EqPlot() { endDrag(); }
+
 void EqPlot::themeChanged()
 {
     const auto& p = pal();
@@ -424,6 +427,7 @@ void EqPlot::referenceMenuChosen (int r)
 {
     if (r <= 0 || r >= 1000)
         return;
+    proc.referencePicked();
     setPlainGesture (pMaskRef, (float) (r - 1));
 }
 
@@ -1454,6 +1458,13 @@ void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDe
     if (band < 0 || w.deltaY == 0.0f)
         return;
     const auto& r = refs[band];
+    // a run of wheel steps on one band is an undo step of its own (there is no mouse click to start one)
+    if (band != wheelBand || proc.getUserActionCount() != wheelAction)
+    {
+        proc.beginUserAction();
+        wheelBand = band;
+        wheelAction = proc.getUserActionCount();
+    }
     const float f = std::pow (1.15f, w.deltaY > 0.0f ? 1.0f : -1.0f);
     for (int s = 0; s < 2; ++s)
     {
@@ -1461,6 +1472,7 @@ void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDe
             continue;
         setPlainGesture (r.q[s], juce::jlimit (0.1f, 20.0f, plainValue (r.q[s]) * f));
     }
+    proc.endUserAction();
 }
 
 juce::PopupMenu EqPlot::createBandMenu (int band) const
@@ -1482,6 +1494,7 @@ juce::PopupMenu EqPlot::createBandMenu (int band) const
         slopes.addItem (20 + i, kSlopeNames[i], true, r.slopeIndex() == i);
     m.addSubMenu ("Slope", slopes);
     m.addItem (30, "Join Transient and Tonal", r.isSplit());
+    m.addItem (31, "Swap Transient and Tonal");
     m.addSeparator();
     m.addItem (40, "Band Off");
     m.addItem (41, "Reset Band");
@@ -1519,6 +1532,31 @@ void EqPlot::bandMenuChosen (int band, int result)
         else                   setPlainGesture (r.freq[1], plainValue (r.freq[0]));
         setPlainGesture (r.q[1], plainValue (r.q[0]));
     }
+    else if (result == 31)
+    {
+        // what was set for Transient now applies to Tonal and the other way round
+        auto swap = [] (juce::RangedAudioParameter* a, juce::RangedAudioParameter* b)
+        {
+            if (a == nullptr || b == nullptr || a == b)
+                return;
+            const float va = plainValue (a), vb = plainValue (b);
+            setPlainGesture (a, vb);
+            setPlainGesture (b, va);
+        };
+        auto par = [this, band] (const char* w) { return proc.apvts.getParameter (pid::band (band, w)); };
+        swap (r.freq[0], r.freq[1]);                 // HP / LP: the two cutoffs (numbered bands share one)
+        for (auto* w : { "g", "q", "r", "th", "ra", "at", "rl", "p" })
+            swap (par ((juce::String (w) + "T").toRawUTF8()), par ((juce::String (w) + "N").toRawUTF8()));
+        const int d = r.dynMode();
+        if (d == TriTransient || d == TriTonal)
+            setPlainGesture (r.dyn, d == TriTransient ? (float) TriTonal : (float) TriTransient);
+        if (r.nsrc != nullptr)
+        {
+            const int n = juce::roundToInt (plainValue (r.nsrc));
+            if (n != SrcBoth)
+                setPlainGesture (r.nsrc, n == SrcTransient ? (float) SrcTonal : (float) SrcTransient);
+        }
+    }
     else if (result == 40)
         setBandOn (band, false);
     else if (result == 41)
@@ -1537,7 +1575,7 @@ juce::String EqPlot::getHint() const
     switch (hoverPart)
     {
         case PartBoth:
-            return ko (u8"밴드 핸들 — 드래그: 주파수·게인(Transient·Tonal 함께)   Shift+드래그/휠: Q   Ctrl: 정밀   Alt+클릭: 끄기   Ctrl+Alt+드래그: 솔로   우클릭: 메뉴");
+            return ko (u8"밴드 핸들 — 드래그: 주파수·게인(Transient·Tonal 함께)   Shift+드래그/휠: Q   Ctrl: 정밀   Alt+클릭: 끄기   Ctrl+Alt+드래그: 솔로   우클릭: 메뉴(T↔Tn 맞바꾸기 등)");
         case PartTabT:
             return ko (u8"초록 탭 — 끌면 Transient만 따로 조절(핸들이 둘로 나뉨)");
         case PartTabN:

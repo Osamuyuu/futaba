@@ -13,6 +13,12 @@ inline juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8)
 /** The text shown in the hint bar while the mouse is over a component (looked up through its parents). */
 inline void setHint (juce::Component& c, const juce::String& text) { c.getProperties().set ("hint", text); }
 
+/** The hint texts name the Windows keys; on a Mac the same modifiers are Cmd and Option. */
+inline juce::String keyNames (const juce::String& text, bool mac)
+{
+    return mac ? text.replace ("Ctrl", "Cmd").replace ("Alt", "Option") : text;
+}
+
 inline float plainValue (juce::RangedAudioParameter* p) { return p != nullptr ? p->convertFrom0to1 (p->getValue()) : 0.0f; }
 inline void setPlainValue (juce::RangedAudioParameter* p, float v)
 {
@@ -73,6 +79,7 @@ class PairField : public juce::Component
 {
 public:
     PairField (juce::AudioProcessorValueTreeState&, const juce::String& idT, const juce::String& idN);
+    ~PairField() override { endLinked(); }                    // closed in the middle of a drag: the gesture still ends
 
     void paint (juce::Graphics&) override;
     void resized() override;

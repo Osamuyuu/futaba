@@ -34,7 +34,7 @@ namespace pid
     extern const juce::String source, srclock, sep, decay, smooth, solo;
     extern const juce::String gdOn, gdPre, gdKey;
     juce::String gd (const char* what, int stream);    // "gd_thT"
-    extern const juce::String outT, outN, phase, mpmode, mpT, mpN, sclT, sclN, bypass, eqbyp, trkbyp;
+    extern const juce::String outT, outN, phase, mpmode, mpT, mpN, sclT, sclN, bypass, eqbyp, trkbyp, delta;
     extern const juce::String maskOn, maskType, maskSens, maskDir, maskRef;
     extern const juce::String anOn, anSrc, anRoute, anRes, anDecay, anFreeze;
 

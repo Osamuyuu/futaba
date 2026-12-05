@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -1077,7 +1078,316 @@ int main (int argc, char* argv[])
     settle();
     savePng (*ed, File (prefix + "_sakura.png"));
 
+    // the 1.1.0 listening aids in one picture: Delta on (its button lit), the Match reading under OUTPUT
+    press (view.master.delta);
+    runAudio (4.0, procB.get());
+    settle();
+    savePng (*ed, File (prefix + "_delta.png"));
+    check1 ("picture with Delta on: the Match reading is shown", get (pid::delta) > 0.5f && view.master.testMatchValid());
+    press (view.master.delta);
+    check ("  Delta off again afterwards", get (pid::delta), 0.0f, 0.0f);
+
     maskingPictures ("sakura");
+
+    // ================================================================ 1.1.0: regressions found in review
+    {
+        MidiBuffer midi;
+        auto fresh = [&]
+        {
+            auto p = std::make_unique<FxAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, sr, block);
+            p->prepareToPlay (sr, block);
+            return p;
+        };
+        auto feed = [&] (FxAudioProcessor& p, AudioBuffer<float>& buf, int from)
+        {
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, from, block);
+            p.processBlock (buf, midi);
+        };
+        auto peakOf = [] (const AudioBuffer<float>& b)
+        {
+            float pk = 0.0f;
+            for (int c = 0; c < b.getNumChannels(); ++c)
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                {
+                    const float v = b.getSample (c, i);
+                    pk = std::isfinite (v) ? jmax (pk, std::abs (v)) : 1.0e9f;
+                }
+            return pk;
+        };
+
+        // one NaN / Inf sample from the plug-in before this one must not silence the track for good
+        {
+            auto p = fresh();
+            AudioBuffer<float> buf (2, block);
+            for (int k = 0; k < 40; ++k)
+            {
+                for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, k * block, block);
+                if (k == 10) { buf.setSample (0, 7, std::numeric_limits<float>::quiet_NaN()); buf.setSample (1, 9, std::numeric_limits<float>::infinity()); buf.setSample (0, 20, 1.0e30f); }
+                p->processBlock (buf, midi);
+            }
+            float worst = 0.0f;
+            for (int k = 40; k < 60; ++k)
+            {
+                feed (*p, buf, k * block);
+                worst = jmax (worst, peakOf (buf));
+            }
+            check1 ("a NaN and an Inf input sample: the output is finite and audible again afterwards", worst > 0.01f && worst < 4.0f);
+        }
+
+        // reset() (what an Audio Unit host calls when the transport restarts) empties the look-ahead and the filters
+        {
+            auto p = fresh();
+            p->apvts.getParameter (bp (3, "on"))->setValueNotifyingHost (1.0f);
+            AudioBuffer<float> buf (2, block);
+            for (int k = 0; k < 30; ++k)
+                feed (*p, buf, k * block);
+            p->reset();
+            buf.clear();
+            p->processBlock (buf, midi);
+            check ("reset(): nothing of the audio before it comes out afterwards (peak)", peakOf (buf), 0.0f, 1.0e-9f);
+        }
+
+        // A/B compares the sound settings; bypass, solo, the analyzer and masking view stay as they are
+        {
+            auto p = fresh();
+            auto setQ = [&] (const String& id, float v) { auto* q = p->apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+            auto getQ = [&] (const String& id) { auto* q = p->apvts.getParameter (id); return q->convertFrom0to1 (q->getValue()); };
+            setQ (bp (3, "gT"), 3.0f);
+            p->copyActiveToOther();
+            setQ (bp (3, "gT"), -7.0f);
+            setQ (pid::bypass, 1.0f); setQ (pid::anSrc, 3.0f); setQ (pid::maskOn, 1.0f); setQ (pid::solo, 2.0f);
+            setQ (pid::maskRef, (float) (procB->getSlotIndex() + 2));
+            p->setTrackingBypass (true);
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+            p->selectSlot (1);
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+            check ("A/B with view settings changed: B has its sound setting", getQ (bp (3, "gT")), 3.0f, 0.001f);
+            check1 ("  Bypass, Solo, Analyzer source, Masking and its reference are left alone",
+                    getQ (pid::bypass) > 0.5f && roundToInt (getQ (pid::anSrc)) == 3 && getQ (pid::maskOn) > 0.5f && roundToInt (getQ (pid::solo)) == 2
+                        && roundToInt (getQ (pid::maskRef)) == procB->getSlotIndex() + 2);
+            check1 ("  Tracking Bypass of the session is not switched off by pressing B", Registry::get().isTrackingBypassed());
+            p->selectSlot (0);
+            check ("  back to A: its sound setting", getQ (bp (3, "gT")), -7.0f, 0.001f);
+            p->setTrackingBypass (false);
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+            check1 ("  (tracking bypass off again for the rest of the tests)", ! Registry::get().isTrackingBypassed() && procA->getLatencySamples() > 0);
+        }
+
+        // closing the editor in the middle of a Ctrl+Alt (solo) drag must not leave the band solo on
+        {
+            auto p = fresh();
+            p->apvts.getParameter (bp (3, "on"))->setValueNotifyingHost (1.0f);
+            {
+                std::unique_ptr<AudioProcessorEditor> e2 (p->createEditor());
+                auto& v2 = dynamic_cast<FxAudioProcessorEditor*> (e2.get())->getView();
+                v2.runTimerNow();
+                const auto h = v2.plot.handlePos (3, kT);
+                v2.plot.mouseDown (mk (v2.plot, h, h, 1, false, withMods (ModifierKeys::commandModifier | ModifierKeys::altModifier)));
+                check ("solo drag: band 3 soloed while the mouse is down", (float) p->soloBand.load(), 3.0f, 0.0f);
+            }
+            check ("  editor closed mid-drag: the solo is released", (float) p->soloBand.load(), -1.0f, 0.0f);
+        }
+
+        // the mouse wheel is its own undo step (it used to be added to the step before it)
+        {
+            procA->presets.load (0);
+            settle();
+            clickOn (plot, at (1000.0f, 3.0f));
+            int nb = -1;
+            for (int b = 1; b <= 6 && nb < 0; ++b)
+                if (get (bp (b, "on")) > 0.5f) nb = b;
+            const float q0 = nb > 0 ? get (bp (nb, "qT")) : 0.0f;
+            MouseWheelDetails wheel;
+            wheel.deltaX = 0.0f; wheel.deltaY = 1.0f; wheel.isReversed = false; wheel.isSmooth = false; wheel.isInertial = false;
+            if (nb > 0)
+            {
+                const auto h = plot.handlePos (nb, kT);
+                plot.mouseWheelMove (mk (plot, h, h, 0, false, ModifierKeys()), wheel);
+                plot.mouseWheelMove (mk (plot, h, h, 0, false, ModifierKeys()), wheel);
+            }
+            const float q1 = nb > 0 ? get (bp (nb, "qT")) : 0.0f;
+            view.undoButton.onClick();
+            settle();
+            check1 ("click creates a band, wheel changes its Q", nb > 0 && q1 > q0 * 1.2f);
+            check1 ("  Undo takes back the wheel only: Q as before, the band still there",
+                    nb > 0 && std::abs (get (bp (nb, "qT")) - q0) < 0.001f && get (bp (nb, "on")) > 0.5f);
+            view.undoButton.onClick();
+            settle();
+            check1 ("  Undo again: the band is gone", nb > 0 && get (bp (nb, "on")) < 0.5f);
+            procA->presets.load (0);
+            settle();
+        }
+
+        // the Global Dynamics popout is kept with the session like the band popouts
+        {
+            auto p = fresh();
+            p->uiGdOpen = true;
+            MemoryBlock mb;
+            p->getStateInformation (mb);
+            auto q = fresh();
+            q->setStateInformation (mb.getData(), (int) mb.getSize());
+            check1 ("state: the Global Dynamics popout is restored", q->uiGdOpen);
+        }
+
+        // a reference picked by hand is not replaced later by the one the session remembered by name
+        {
+            MemoryBlock mb;
+            procA->getStateInformation (mb);
+            auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+            MemoryBlock named;
+            if (xml != nullptr)
+            {
+                xml->setAttribute ("maskRefName", "Ghost Track");
+                AudioProcessor::copyXmlToBinary (*xml, named);
+                procA->setStateInformation (named.getData(), (int) named.getSize());
+            }
+            plot.referenceMenuChosen (3 + procB->getSlotIndex());
+            auto ghost = fresh();
+            ghost->setInstanceName ("Ghost Track");
+            procA->resolvePendingReference();
+            check ("reference picked by hand stays when the track the session named shows up later",
+                   get (pid::maskRef), (float) (procB->getSlotIndex() + 2), 0.0f);
+            setP (pid::maskRef, 0.0f);
+        }
+
+        // ---------------------------------------------------------------- 1.1.0 features
+        // Delta: the button drives the parameter, presets and A/B leave it alone, an older session loads it off
+        {
+            procA->presets.load (0);
+            settle();
+            press (view.master.delta);
+            check ("Delta button switches the Delta parameter on", get (pid::delta), 1.0f, 0.0f);
+            check1 ("  hint bar explains it", view.hintFor (&view.master.delta).contains ("Delta"));
+            procA->presets.load (1);
+            check ("  loading a preset leaves Delta as it is", get (pid::delta), 1.0f, 0.0f);
+            MemoryBlock mb;
+            procA->getStateInformation (mb);
+            auto q = fresh();
+            q->setStateInformation (mb.getData(), (int) mb.getSize());
+            check ("  state round trip: Delta restored", q->apvts.getParameter (pid::delta)->getValue(), 1.0f, 0.0f);
+            // the same state as 1.0.0 wrote it: no Delta parameter, no Global Dynamics popout attribute
+            auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+            int removed = 0;
+            if (xml != nullptr)
+            {
+                xml->removeAttribute ("uiGdOpen");
+                if (auto* st = xml->getChildByName (procA->apvts.state.getType()))
+                    for (auto* e = st->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                        if (e->getStringAttribute ("id") == "delta") { st->removeChildElement (e, true); ++removed; break; }
+                MemoryBlock old;
+                AudioProcessor::copyXmlToBinary (*xml, old);
+                q->setStateInformation (old.getData(), (int) old.getSize());
+            }
+            check1 ("  a 1.0.0 state (no Delta in it) loads with Delta off and every other value as saved",
+                    removed == 1 && q->apvts.getParameter (pid::delta)->getValue() < 0.5f
+                        && std::abs (q->apvts.getParameter (bp (1, "gT"))->getValue() - param (bp (1, "gT"))->getValue()) < 1.0e-6f);
+            press (view.master.delta);
+            check ("  second press: off again", get (pid::delta), 0.0f, 0.0f);
+            procA->presets.load (0);
+            settle();
+        }
+
+        // Level Match: the button shows what the EQ does to the loudness and takes it out of the Output gains
+        {
+            procA->presets.load (0);
+            setP (bp (1, "on"), 1.0f); setP (bp (1, "freq"), 300.0f); setP (bp (1, "gT"), 9.0f); setP (bp (1, "gN"), 9.0f);   // low shelf
+            setP (pid::outT, 2.0f); setP (pid::outN, -1.0f);
+            settle();
+            runAudio (8.0);
+            settle();
+            const float shown = view.master.testMatchDb();
+            check1 ("Level Match: reading while audio runs (a +9 dB low shelf and unequal outputs make it louder)",
+                    view.master.testMatchValid() && view.master.matchButton.isEnabled() && shown > 1.0f);
+            check1 ("  the button text is that value", view.master.matchButton.getButtonText().contains (String (shown, 1)));
+            view.mouseDown (mk (view.master.matchButton, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, left));      // a click: its own undo step
+            view.master.matchButton.onClick();
+            view.mouseUp (mk (view.master.matchButton, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, left));
+            settle();
+            check ("  pressed: Output T moved by minus the reading", get (pid::outT), 2.0f - shown, 0.02f);
+            check ("  Output Tn moved by the same amount (the balance stays)", get (pid::outN), -1.0f - shown, 0.02f);
+            view.master.matchButton.onClick();
+            check ("  a second press straight away does not correct twice", get (pid::outT), 2.0f - shown, 0.15f);
+            runAudio (6.0);
+            settle();
+            check ("  afterwards the loudness before and after is the same (a drum loop: within a quarter dB)", view.master.testMatchDb(), 0.0f, 0.25f);
+            view.undoButton.onClick();
+            settle();
+            check ("  Undo puts the Output gains back", get (pid::outT), 2.0f, 0.001f);
+            setP (pid::solo, 1.0f);
+            runAudio (0.3);
+            settle();
+            check1 ("  with a stream soloed there is nothing to match: button off", ! view.master.matchButton.isEnabled());
+            setP (pid::solo, 0.0f);
+            check1 ("  hint bar explains it", view.hintFor (&view.master.matchButton).contains ("Match"));
+            procA->presets.load (0);
+            settle();
+        }
+
+        // Swap Transient and Tonal (band menu)
+        {
+            procA->presets.load (0);
+            setP (bp (2, "on"), 1.0f); setP (bp (2, "gT"), 5.0f); setP (bp (2, "gN"), -3.0f); setP (bp (2, "qT"), 2.0f); setP (bp (2, "qN"), 0.5f);
+            setP (bp (2, "dyn"), (float) TriTransient); setP (bp (2, "rT"), -6.0f); setP (bp (2, "thT"), -40.0f); setP (bp (2, "atN"), 30.0f);
+            setP (bp (2, "pT"), -50.0f);
+            setP (bp (0, "on"), 1.0f); setP (bp (0, "freq"), 40.0f); setP (bp (0, "freq2"), 120.0f);
+            bool listed = false;
+            const auto bandMenu = plot.createBandMenu (2);
+            for (PopupMenu::MenuItemIterator it (bandMenu, true); it.next();)
+                listed = listed || it.getItem().itemID == 31;
+            check1 ("band menu lists Swap Transient and Tonal", listed);
+            plot.bandMenuChosen (2, 31);
+            check1 ("  gains and Q change places", std::abs (get (bp (2, "gT")) + 3.0f) < 0.01f && std::abs (get (bp (2, "gN")) - 5.0f) < 0.01f
+                                                  && std::abs (get (bp (2, "qT")) - 0.5f) < 0.01f && std::abs (get (bp (2, "qN")) - 2.0f) < 0.01f);
+            check1 ("  so do the dynamics (now on Tonal), Range, Thresh, Attack and Pan",
+                    roundToInt (get (bp (2, "dyn"))) == (int) TriTonal && std::abs (get (bp (2, "rN")) + 6.0f) < 0.01f && std::abs (get (bp (2, "rT"))) < 0.01f
+                        && std::abs (get (bp (2, "thN")) + 40.0f) < 0.01f && std::abs (get (bp (2, "atT")) - 30.0f) < 0.2f && std::abs (get (bp (2, "pN")) + 50.0f) < 0.1f);
+            plot.bandMenuChosen (0, 31);
+            check1 ("  HP: the two cutoffs change places", std::abs (get (bp (0, "freq")) - 120.0f) < 0.1f && std::abs (get (bp (0, "freq2")) - 40.0f) < 0.1f);
+            plot.bandMenuChosen (2, 31);
+            check1 ("  twice = as before", std::abs (get (bp (2, "gT")) - 5.0f) < 0.01f && roundToInt (get (bp (2, "dyn"))) == (int) TriTransient);
+            setP (bp (2, "gN"), 5.0f); setP (bp (2, "qN"), 2.0f);
+            settle();
+            const auto h = plot.handlePos (2, kT);
+            plot.mouseMove (mk (plot, h, h, 0, false, ModifierKeys()));
+            check1 ("  hint bar of a handle mentions it", plot.getHint().contains (ko (u8"맞바꾸기")));
+            plot.mouseExit (mk (plot, h, h, 0, false, ModifierKeys()));
+            procA->presets.load (0);
+            settle();
+        }
+
+        // hint bar: Mac key names, and every hint fits the bar at the smallest window (nothing cut off)
+        {
+            check1 ("hints name Cmd / Option on a Mac", keyNames ("Ctrl+Alt+drag", true) == "Cmd+Option+drag" && keyNames ("Ctrl+Alt+drag", false) == "Ctrl+Alt+drag");
+            const float room = (float) (FxAudioProcessorEditor::kMinW - 20 - 230);
+            const auto font = uiFont (13.0f);
+            int tooLong = 0, seen = 0;
+            std::function<void (Component&)> walk = [&] (Component& c)
+            {
+                if (c.getProperties().contains ("hint"))
+                {
+                    ++seen;
+                    const auto t = c.getProperties()["hint"].toString();
+                    const float w = jmax (GlyphArrangement::getStringWidth (font, keyNames (t, true)), GlyphArrangement::getStringWidth (font, t));
+                    if (w > room) { ++tooLong; say ("    too long (" + String (w, 0) + " of " + String (room, 0) + " px): " + t); }
+                }
+                for (auto* k : c.getChildren())
+                    walk (*k);
+            };
+            walk (view);
+            check ("hint texts wider than the bar at the smallest window size (of " + String (seen) + ")", (float) tooLong, 0.0f, 0.0f);
+        }
+
+        // a host that processes before it prepares gets its audio back untouched instead of a crash
+        {
+            auto p = std::make_unique<FxAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, sr, block);
+            AudioBuffer<float> buf (2, block);
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, 0, block);
+            p->processBlock (buf, midi);
+            check ("processBlock before prepareToPlay: passes the input through", buf.getSample (0, 100), sigA.getSample (0, 100), 0.0f);
+        }
+    }
 
     // mono instance: pan controls are not offered
     {
@@ -1097,11 +1407,28 @@ int main (int argc, char* argv[])
         savePng (*em, File (prefix + "_mono.png"));
     }
 
-    say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
-
     edOwner.reset();
     procA.reset();
     procB.reset();
+
+    // tracking bypass ends with the last instance: the next project in the same process does not start bypassed
+    {
+        auto p = std::make_unique<FxAudioProcessor>();
+        p->setPlayConfigDetails (2, 2, sr, block);
+        p->prepareToPlay (sr, block);
+        p->setTrackingBypass (true);
+        MessageManager::getInstance()->runDispatchLoopUntil (20);
+        const bool on = Registry::get().isTrackingBypassed() && p->getLatencySamples() == 0;
+        p.reset();
+        auto q = std::make_unique<FxAudioProcessor>();
+        q->setPlayConfigDetails (2, 2, sr, block);
+        q->prepareToPlay (sr, block);
+        check1 ("tracking bypass on, every instance closed, a new one opened: not bypassed, latency reported",
+                on && ! Registry::get().isTrackingBypassed() && q->getLatencySamples() > 0
+                    && q->apvts.getParameter (pid::trkbyp)->getValue() < 0.5f);
+    }
+
+    say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
     return fails == 0 ? 0 : 4;

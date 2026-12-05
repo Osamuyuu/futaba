@@ -13,6 +13,7 @@ class EqPlot : public juce::Component
 {
 public:
     explicit EqPlot (FxAudioProcessor&);
+    ~EqPlot() override;
 
     void tick (bool freshAudio, float dtSeconds);
     void paint (juce::Graphics&) override;
@@ -153,6 +154,7 @@ private:
     // interaction
     Drag drag;
     int hoverBand = -1;
+    int wheelBand = -1, wheelAction = -1;             // the band and user action of the running wheel undo step
     int lastGroup[kNumBands] { -1, -1, -1, -1, -1, -1, -1, -1 };
     Part hoverPart = PartNone;
     juce::Point<float> lastMouse;

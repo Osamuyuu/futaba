@@ -33,7 +33,7 @@ FxAudioProcessor::FxAudioProcessor()
             rGd[k][s] = raw (pid::gd (gdNames[k], s));
     rOut[0] = raw (pid::outT); rOut[1] = raw (pid::outN); rPhase = raw (pid::phase); rMpMode = raw (pid::mpmode);
     rMp[0] = raw (pid::mpT); rMp[1] = raw (pid::mpN); rScl[0] = raw (pid::sclT); rScl[1] = raw (pid::sclN);
-    rBypass = raw (pid::bypass); rEqByp = raw (pid::eqbyp); rMaskRef = raw (pid::maskRef);
+    rBypass = raw (pid::bypass); rEqByp = raw (pid::eqbyp); rMaskRef = raw (pid::maskRef); rDelta = raw (pid::delta);
 
     auto& reg = Registry::get();
     slotIndex = reg.acquire (this);
@@ -110,6 +110,7 @@ EngineParams FxAudioProcessor::readParams() const noexcept
     p.masterMs = i (rMpMode) == 1;
     p.bypass = f (rBypass) > 0.5;
     p.eqBypass = f (rEqByp) > 0.5;
+    p.delta = f (rDelta) > 0.5;
     p.soloBand = soloBand.load (std::memory_order_relaxed);
     p.soloBandSrc = soloBandSrc.load (std::memory_order_relaxed);
     return p;
@@ -129,6 +130,13 @@ void FxAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 void FxAudioProcessor::releaseResources()
 {
     writeDiagnostics();
+}
+
+// Hosts call this to say "what comes next has nothing to do with what came before" (Audio Units on every
+// transport start). The look-ahead and the filters are emptied by the audio thread before its next block.
+void FxAudioProcessor::reset()
+{
+    resetPending.store (true);
 }
 
 bool FxAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -161,6 +169,8 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     const int nCh = juce::jmin (2, main.getNumChannels());
     if (nCh <= 0 || n <= 0)
         return;
+    if (work[0].empty())        // not prepared: the input goes through as it is
+        return;
 
     // tracking bypass: every instance passes its input straight through, with no latency
     if (Registry::get().isTrackingBypassed())
@@ -169,7 +179,8 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
         blockCount.fetch_add (1);
         return;
     }
-    if (wasTracking.exchange (false))
+    const bool afterTracking = wasTracking.exchange (false), afterReset = resetPending.exchange (false);
+    if (afterTracking || afterReset)
         engine.reset();
 
     int nSc = 0;
@@ -186,6 +197,15 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     engine.setParams (readParams());
     engine.setPublishing (Registry::get().anyMaskingOn());
 
+    // One NaN or infinity would stay in the split's history and in every filter for good, and a value beyond
+    // any real signal overflows the single-precision spectrum the same way: such samples are taken as silence
+    // or held to +-1e6 (120 dB over full scale) before anything else sees them.
+    auto clean = [] (Float v) noexcept
+    {
+        const double d = (double) v;
+        return std::isfinite (d) ? juce::jlimit (-1.0e6, 1.0e6, d) : 0.0;
+    };
+
     const int cap = (int) work[0].size();
     for (int pos = 0; pos < n; pos += cap)
     {
@@ -196,13 +216,13 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
         {
             const Float* src = main.getReadPointer (c) + pos;
             for (int k = 0; k < len; ++k)
-                io[c][k] = (double) src[k];
+                io[c][k] = clean (src[k]);
         }
         for (int c = 0; c < nSc; ++c)
         {
             const Float* src = scBuf.getReadPointer (c) + pos;
             for (int k = 0; k < len; ++k)
-                work[2 + c][(size_t) k] = (double) src[k];
+                work[2 + c][(size_t) k] = clean (src[k]);
         }
         engine.process (io, len, sc, nSc);
         for (int c = 0; c < nCh; ++c)
@@ -303,6 +323,41 @@ void FxAudioProcessor::resolvePendingReference()
     }
 }
 
+//==============================================================================
+bool FxAudioProcessor::getLoudnessChange (float& db) const noexcept
+{
+    // (a Level Match the audio thread has not seen yet is already counted)
+    const float in = engine.loudIn.load (std::memory_order_relaxed);
+    const float out = engine.loudOut.load (std::memory_order_relaxed) * engine.loudOutRescale.load (std::memory_order_relaxed);
+    db = 0.0f;
+    if (in < 1.0e-7f || out < 1.0e-9f)       // input below about -70 dB, or nothing coming out: nothing to compare
+        return false;
+    db = 10.0f * std::log10 (out / in);
+    return true;
+}
+
+bool FxAudioProcessor::applyLevelMatch()
+{
+    float change = 0.0f;
+    auto* t = apvts.getParameter (pid::outT);
+    auto* n = apvts.getParameter (pid::outN);
+    if (t == nullptr || n == nullptr || ! getLoudnessChange (change))
+        return false;
+    // both streams move by the same amount (their balance stays), as far as the +-30 dB of Output allows
+    const float vT = t->convertFrom0to1 (t->getValue()), vN = n->convertFrom0to1 (n->getValue());
+    const float d = juce::jlimit (-30.0f - juce::jmin (vT, vN), 30.0f - juce::jmax (vT, vN), -change);
+    if (std::abs (d) < 0.005f)
+        return false;
+    for (auto* p : { t, n })
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 (p->convertFrom0to1 (p->getValue()) + d));
+        p->endChangeGesture();
+    }
+    engine.loudOutRescale.store (engine.loudOutRescale.load() * std::pow (10.0f, d / 10.0f));
+    return true;
+}
+
 bool FxAudioProcessor::getMaskingInputs (float* ownPre, float& tonPre, float* ownPost, float& tonPost, float* ref, float& tonRef,
                                          bool averaged) const
 {
@@ -345,6 +400,12 @@ void FxAudioProcessor::writeDiagnostics()
         << "\ntracking " << (Registry::get().isTrackingBypassed() ? 1 : 0) << "\n";
     const bool ok = getMaskingInputs (pre, tPre, post, tPost, ref, tRef, true);    // averaged levels: steady numbers
     out << "reference " << (ok ? 1 : 0) << "\n";
+    {
+        float change = 0.0f;
+        const bool valid = getLoudnessChange (change);
+        out << "loudness " << (valid ? 1 : 0) << " " << juce::String (10.0f * std::log10 (engine.loudIn.load() + 1.0e-30f), 3)
+            << " " << juce::String (10.0f * std::log10 (engine.loudOut.load() + 1.0e-30f), 3) << " " << juce::String (change, 3) << "\n";
+    }
     auto line = [&out] (const char* name, const float* v)
     {
         out << name;
@@ -379,6 +440,7 @@ void FxAudioProcessor::beginUserAction()
 {
     flushEdits();
     undoManager.beginNewTransaction();
+    ++userActions;
 }
 
 void FxAudioProcessor::endUserAction() { flushEdits(); }
@@ -404,7 +466,21 @@ void FxAudioProcessor::selectSlot (int slot)
         return;
     abSlot[abActive] = apvts.copyState();
     if (abSlot[slot].isValid())
-        apvts.replaceState (abSlot[slot].createCopy());
+    {
+        // A and B are two sound settings. What presets leave alone (bypasses, solo, Delta, the analyzer and masking
+        // view) stays as it is now: a slot stored earlier, or in another session, must not switch the whole
+        // session's tracking bypass or change which track masking detection looks at.
+        auto tree = abSlot[slot].createCopy();
+        for (int i = 0; i < tree.getNumChildren(); ++i)
+        {
+            auto c = tree.getChild (i);
+            const auto id = c.getProperty ("id").toString();
+            if (pid::isGlobal (id))
+                if (auto* p = apvts.getParameter (id))
+                    c.setProperty ("value", p->convertFrom0to1 (p->getValue()), nullptr);
+        }
+        apvts.replaceState (tree);
+    }
     abActive = slot;
 }
 
@@ -425,6 +501,7 @@ void FxAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setAttribute ("uiPanel", uiPanel);
     root.setAttribute ("uiCollapsed", uiCollapsed);
     root.setAttribute ("uiDynOpen", uiDynOpen);
+    root.setAttribute ("uiGdOpen", uiGdOpen);
     root.setAttribute ("uiCurveGroup", uiCurveGroup);
     root.setAttribute ("instanceName", instanceName);
     {
@@ -490,6 +567,7 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     uiPanel = xml->getIntAttribute ("uiPanel", uiPanel);
     uiCollapsed = xml->getBoolAttribute ("uiCollapsed", uiCollapsed);
     uiDynOpen = xml->getIntAttribute ("uiDynOpen", uiDynOpen);
+    uiGdOpen = xml->getBoolAttribute ("uiGdOpen", uiGdOpen);
     uiCurveGroup = xml->getIntAttribute ("uiCurveGroup", uiCurveGroup);
     if (xml->hasAttribute ("instanceName"))
         setInstanceName (xml->getStringAttribute ("instanceName"));

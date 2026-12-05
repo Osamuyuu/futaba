@@ -132,8 +132,8 @@ void FxAudioProcessor::releaseResources()
     writeDiagnostics();
 }
 
-// Hosts call this to say "what comes next has nothing to do with what came before" (Audio Units on every
-// transport start). The look-ahead and the filters are emptied by the audio thread before its next block.
+// Hosts call this to say "what comes next has nothing to do with what came before" (AU Reset, VST3 when
+// processing stops). The look-ahead and the filters are emptied by the audio thread before its next block.
 void FxAudioProcessor::reset()
 {
     resetPending.store (true);

@@ -257,6 +257,7 @@ Futaba v1.1.0 — 트랜지언트 / 토널 분리 EQ (macOS: VST3 + AU, Apple Si
     일부가 Transient 쪽으로 갈 수 있습니다. 그래도 합치면 원음과 같습니다.
   - 내부 처리는 64-bit(double)입니다.
   - 앞단 플러그인이 잘못된 값(NaN·무한대)을 내보내도 그 샘플만 무음으로 처리하고 계속 작동합니다.
+  - 단축키: Windows의 Ctrl = Cmd, Alt = Option.
 
 
 ■ 1.1.0에서 달라진 점
@@ -265,7 +266,7 @@ Futaba v1.1.0 — 트랜지언트 / 토널 분리 EQ (macOS: VST3 + AU, Apple Si
     - Delta: 플러그인이 바꾼 소리만 듣기 (오른쪽 Master)
     - Swap Transient and Tonal: 밴드의 두 쪽 설정 맞바꾸기 (핸들 우클릭 메뉴)
   고친 문제
-    - 앞단에서 NaN·무한대 샘플이 한 번 들어오면 다시 재생을 시작할 때까지 소리가 나오지 않던 문제
+    - 앞단에서 NaN·무한대 샘플이 한 번 들어오면 그 뒤로 소리가 나오지 않던 문제
     - B를 누르면 Bypass·Solo·Analyzer·Masking 설정까지 바뀌고, 경우에 따라 프로젝트 전체의
       Tracking Bypass가 풀리던 문제 (이제 A/B는 소리 설정만 바꿈)
     - 마우스 휠로 바꾼 Q가 바로 앞 조작과 한 묶음으로 Undo되던 문제
@@ -273,6 +274,5 @@ Futaba v1.1.0 — 트랜지언트 / 토널 분리 EQ (macOS: VST3 + AU, Apple Si
     - Tracking Bypass를 켠 채 프로젝트를 닫으면 다음 프로젝트의 Futaba가 바이패스 상태로 열리던 문제
     - 직접 고른 Masking Reference가, 프로젝트에 저장돼 있던 이름의 트랙이 나중에 생기면 그쪽으로 바뀌던 문제
     - Global Dynamics 상세 창의 열림 상태가 프로젝트에 저장되지 않던 문제
-    - (Logic 등 AU) 재생을 다시 시작할 때 직전 소리의 꼬리가 잠깐 섞여 나올 수 있던 문제
+    - 호스트가 초기화(reset)를 요청해도 직전 소리의 꼬리가 남아 잠깐 섞여 나올 수 있던 문제
   1.0.0으로 저장한 프로젝트와 프리셋은 그대로 같은 소리로 열립니다.
-  - 단축키: Windows의 Ctrl = Cmd, Alt = Option.

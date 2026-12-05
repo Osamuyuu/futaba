@@ -92,12 +92,12 @@ plus `auval`) and on Windows.
 ## Changes in 1.1.0
 
 - New: *Delta*, *Match* (level match), *Swap Transient and Tonal* in the band menu.
-- Fixed: one NaN / infinite input sample silenced the plug-in until the next restart of playback; A/B also
+- Fixed: one NaN / infinite input sample silenced the plug-in from then on; A/B also
   switched bypass, solo and the analyzer / masking view (and could end the session's tracking bypass); a mouse
   wheel change of Q was undone together with the edit before it; closing the editor during a Ctrl+Alt solo
   drag left the band solo on; tracking bypass outlived the last instance; a reference picked by hand was
   replaced when the track named in the session appeared; the Global Dynamics popout was not kept with the
-  session; `reset()` (Audio Unit hosts on transport start) did not clear the look-ahead.
+  session; `reset()` from the host (AU Reset, VST3 when processing stops) did not clear the look-ahead.
 - Sessions and presets saved with 1.0.0 load with the same sound (the new parameter defaults to off).
 
 ## Build

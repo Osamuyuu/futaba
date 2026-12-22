@@ -97,8 +97,8 @@ universal build) and all three on Windows, and publishes a release only after bo
 - Fixed: a clip that starts a certain time after the previous one behind an ordinary high pass or EQ (a level near the
   smallest float, then a loud onset) turned the split's mask into NaN; the output stayed NaN, also with Bypass on.
 - Fixed: Undo recorded what the host changed and the switches presets leave alone (it could put the whole session into
-  Tracking Bypass), was emptied by every A/B switch, and took a band made with a click together with the edit before it.
-  It now holds the edits made in the window to the sound settings, with a history for A and one for B.
+  Tracking Bypass), was emptied by every A/B switch, and took a band made with a click together with the edit before it,
+  or with a value that was still being typed when the click came. It now holds the edits made in the window to the sound settings, with a history for A and one for B.
 - Fixed: buttons and the preset list took the keyboard, so that Enter or an arrow key after a click somewhere else
   pressed a button or loaded the next preset; Ctrl or Shift pressed or let go during a drag made the value jump; a touch
   pad changed Q far too fast.
@@ -106,8 +106,9 @@ universal build) and all three on Windows, and publishes a release only after bo
 - Fixed: from the 33rd instance on, Tracking Bypass did not reach the reported latency. (Masking detection has 32 places;
   an instance without one says so.) Switching Tracking Bypass fades over 5 ms; its meters fall instead of freezing.
 - Fixed: Attack / Release read "13.6921 ms"; text without a number became 0; units typed with the Korean input mode on and
-  a decimal comma were misread; a time below the range became Auto; VST3 hosts were handed the unit twice; the host was
-  not told when A/B or Copy changed what is saved; *Save as* replaced a preset without asking; menus ignored the theme;
+  a decimal comma were misread; a time below the range became Auto; VST3 hosts were handed the unit twice; a VST3
+  host was not told when A/B or Copy changed what is saved (JUCE 9.0.6 does not pass this on to an Audio Unit host);
+  *Save as* replaced a preset without asking; menus ignored the theme;
   masking detection went on in every instance with all windows closed.
 - Fixed: `설치.bat` reported success when the plug-in was in use and had not been replaced; `제거.bat` could not remove a
   single-file install.

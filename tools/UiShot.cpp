@@ -1748,6 +1748,51 @@ int main (int mainArgc, char* mainArgv[])
         check1 ("  a click on a button beside it closes it", ! f.isEditing());
         check ("  ... and takes the value", get (bp (3, "freq")), 2000.0f, 2.0f);
         view.mouseUp (mk (col.slopeButton, { 2.0f, 2.0f }, { 2.0f, 2.0f }, 1, false, left));
+        // the click that ends the typing edits something itself, right in its mouse-down: the typed value is a step of its
+        // own, before the click's, and what the click moves starts from it
+        {
+            procA->presets.load (0);
+            settle();
+            const Point<float> p0 (2.0f, 2.0f);
+            auto type = [&] (ValueField& vf, const char* text)
+            {
+                clickOn (vf, p0);
+                vf.showEditor();
+                if (auto* te = vf.getEditor()) te->setText (text, false);
+            };
+            auto on = [&] (int b) { return get (bp (b, "on")) >= 0.5f; };
+            const float g0 = get (bp (3, "gT"));
+            type (col.gain->t, "6");
+            int fresh = 0;
+            for (int b = 1; b <= 6 && fresh == 0; ++b)
+                if (! on (b)) fresh = b;
+            clickOn (plot, at (3000.0f, 9.0f));
+            check1 ("6 typed, then a click on the empty graph: the value is taken and a band made (" + String (fresh) + ")",
+                    fresh > 0 && on (fresh) && std::abs (get (bp (3, "gT")) - 6.0f) < 0.01f);
+            view.undoButton.onClick();
+            check1 ("  Undo takes back the band ...", fresh > 0 && ! on (fresh));
+            check ("  ... and not the typed value", get (bp (3, "gT")), 6.0f, 0.01f);
+            view.undoButton.onClick();
+            check ("  the next Undo takes back the typed value", get (bp (3, "gT")), g0, 0.01f);
+
+            type (col.gain->n, "4");
+            const float freq0 = get (bp (3, "freq"));
+            dragOn (*col.freqField, p0, p0 + Point<float> (0.0f, -40.0f));
+            check1 ("4 typed, then another field dragged: both", std::abs (get (bp (3, "gN")) - 4.0f) < 0.01f && get (bp (3, "freq")) > freq0 * 1.05f);
+            view.undoButton.onClick();
+            check1 ("  Undo takes back the drag only", std::abs (get (bp (3, "gN")) - 4.0f) < 0.01f && std::abs (get (bp (3, "freq")) - freq0) < freq0 * 0.001f);
+            view.undoButton.onClick();
+
+            type (col.gain->t, "6");
+            const float n0 = get (bp (3, "gN"));
+            auto& pair = *col.gain;
+            const auto grip = pair.getLocalBounds().getCentre().toFloat();
+            dragOn (pair, grip, grip + Point<float> (0.0f, -11.0f));      // 1/20 of the 60 dB
+            check ("6 typed, then its pair's link grip dragged 3 dB up: from 6", get (bp (3, "gT")), 9.0f, 0.05f);
+            check ("  ... the other half by the same", get (bp (3, "gN")), n0 + 3.0f, 0.05f);
+            procA->presets.load (0);
+            settle();
+        }
         // opened and left as it was: nothing is set (the text shows fewer digits than the value has)
         auto& gf = col.gain->t;
         setP (bp (3, "gT"), 3.04f);

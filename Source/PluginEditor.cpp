@@ -140,7 +140,7 @@ void MainView::applyTheme()
 }
 
 // Every click anywhere in the editor begins an undo step. (JUCE calls this after the clicked component's own mouseDown:
-// one that edits right there has begun the step itself.)
+// one that edits right there has begun the step itself, and has ended the typing before that: ValueField::clickedOn.)
 void MainView::mouseDown (const juce::MouseEvent& e)
 {
     const bool begun = proc.takeEarlyBegin();

@@ -110,6 +110,7 @@ void ValueField::resized()
 
 void ValueField::mouseDown (const juce::MouseEvent& e)
 {
+    clickedOn (this);       // before this click's own step, gesture and start values
     if (! isEnabled() || e.mods.isPopupMenu())
         return;
     if (e.mods.isAltDown())
@@ -287,6 +288,7 @@ void PairField::endLinked()
 
 void PairField::mouseDown (const juce::MouseEvent& e)
 {
+    ValueField::clickedOn (this);       // before this click's own step, gestures and start values
     if (! isEnabled() || e.mods.isPopupMenu())
         return;
     if (e.mods.isAltDown())

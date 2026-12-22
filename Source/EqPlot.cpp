@@ -1325,6 +1325,7 @@ void EqPlot::mouseExit (const juce::MouseEvent&)
 
 void EqPlot::mouseDown (const juce::MouseEvent& e)
 {
+    ValueField::clickedOn (this);      // what was being typed: before this click's own step, gestures and start values
     lastMouse = e.position;
     int band = -1;
     auto part = hitTest (e.position, band);

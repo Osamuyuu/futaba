@@ -269,7 +269,7 @@ Futaba v1.1.1 — 트랜지언트 / 토널 분리 EQ (VST3, Windows)
     - Undo가 DAW 오토메이션, Bypass·Delta·Solo·Analyzer·Tracking Bypass까지 되돌리던 문제
       (이제 소리 설정 중 이 창에서 직접 바꾼 것만 되돌림)
     - A/B를 바꾸면 Undo 기록이 지워지던 문제 (이제 A와 B가 기록을 따로 가짐)
-    - 그래프를 클릭해 만든 밴드가 바로 앞 조작과 한 묶음으로 Undo되던 문제
+    - 그래프를 클릭해 만든 밴드가 바로 앞 조작이나 입력 중이던 값과 한 묶음으로 Undo되던 문제
     - 드래그 도중 Ctrl·Shift를 누르거나 떼면 값이 크게 튀던 문제
     - Delta를 Phase와 함께 켜면 원음이 6 dB 크게 나오고, Solo와 함께 켜면 반대쪽 소리가 나오던 문제
     - Futaba를 33개 이상 꽂으면 33번째부터 Tracking Bypass 때 레이턴시가 어긋나던 문제

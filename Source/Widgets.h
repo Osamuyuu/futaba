@@ -34,6 +34,20 @@ inline void setPlainGesture (juce::RangedAudioParameter* p, float v)
     p->endChangeGesture();
 }
 
+/** Begins an undo step from inside a component's mouseDown that makes an edit at once (see
+    FxAudioProcessor::beginUserActionEarly(), which this calls: these widgets only know the parameters). */
+void beginEarlyUserAction (juce::AudioProcessor&);
+
+/** Opens a pop-up menu at the target (or at the mouse) in the target's look. A menu is a window of its own: shown the
+    plain way it comes up in JUCE's default colours and font. */
+void showMenu (juce::PopupMenu, juce::Component& target, std::function<void (int)> chosen, bool atMouse = false);
+/** The UI test: menus open inside this component, which is on no screen, instead of on the desktop. */
+juce::Component*& menuParentForTesting();
+
+/** Buttons and lists do not take the keyboard: a clicked button would answer Enter with another click, a list the arrow
+    keys with another choice, and the DAW may have a use of its own for these keys. Goes through all children. */
+void dropKeyboardFocus (juce::Component&);
+
 enum class Tint { Neutral, Transient, Tonal, Both };
 juce::Colour tintColour (Tint) noexcept;
 
@@ -60,17 +74,24 @@ public:
     void showEditor();
     void commitText (const juce::String&);                    // what typing a value does (used by the UI test too)
     bool isEditing() const noexcept { return editor != nullptr; }
+    juce::TextEditor* getEditor() const noexcept { return editor.get(); }
+    /** A click somewhere else ends typing (called for every click in the editor; most of what can be clicked does not
+        take the keyboard, so the text box would not notice by itself). */
+    static void clickedOn (const juce::Component*);
     std::function<void()> onUserChange;                       // after a drag step, a typed value or a reset
 
 private:
     void closeEditor (bool apply);
 
     juce::RangedAudioParameter* param = nullptr;
+    juce::AudioProcessor& processor;
     juce::ParameterAttachment attachment;
     Tint tint;
     bool compact = false, dimmed = false, boxed = true, dragging = false;
-    float startNorm = 0.0f;
+    float startNorm = 0.0f, startPx = 0.0f, lastPx = 0.0f;    // of the drag since Ctrl was last pressed or let go
+    bool dragFine = false;
     std::unique_ptr<juce::TextEditor> editor;
+    juce::String textShown;                                   // what the text box opened with
 };
 
 /** Transient | link grip | Tonal. Dragging the grip moves both by the same amount on their scale, which keeps
@@ -99,9 +120,10 @@ public:
     std::function<void()> onUserChange;
 
 private:
+    juce::AudioProcessor& processor;
     juce::Rectangle<int> grip;
-    float startT = 0.0f, startN = 0.0f;
-    bool linking = false;
+    float startT = 0.0f, startN = 0.0f, startPx = 0.0f, lastPx = 0.0f;
+    bool linking = false, dragFine = false;
 };
 
 /** Button showing the current item of a choice parameter; a click opens the list. */
@@ -141,20 +163,30 @@ public:
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
-/** Small in-editor dialog for naming a user preset (no modal windows inside the host). */
+/** Small in-editor dialog for naming a user preset (no modal windows inside the host). A name that is taken is not
+    written over at once: the dialog says so and asks for a second press. */
 class SaveOverlay : public juce::Component
 {
 public:
-    SaveOverlay (std::function<void (const juce::String&)> onSave, std::function<void()> onCancel);
+    enum class Result { saved, factoryName, exists, failed };
+    SaveOverlay (std::function<Result (const juce::String& name, bool overwrite)> onSave, std::function<void()> onCancel);
     void paint (juce::Graphics&) override;
     void resized() override;
     void focus();
+    void pressSave();                                         // the button, or Enter in the name
+
+    juce::TextEditor& getNameEditor() noexcept { return nameEditor; }     // UI test
+    juce::String getTitle() const { return title.getText(); }
+    juce::String getButtonText() const { return saveButton.getButtonText(); }
 
 private:
+    void ask (const juce::String& titleText, const juce::String& buttonText);
+
     juce::Label title;
     juce::TextEditor nameEditor;
     juce::TextButton saveButton, cancelButton;
-    std::function<void (const juce::String&)> save;
+    juce::String askedFor;                                    // the taken name the dialog has asked about
+    std::function<Result (const juce::String&, bool)> save;
     std::function<void()> cancel;
 };
 

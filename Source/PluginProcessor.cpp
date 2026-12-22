@@ -1,14 +1,51 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace fx;
 
+namespace
+{
+    juce::String diagnosticsDir()
+    {
+        return juce::SystemStats::getEnvironmentVariable (juce::String (JucePlugin_Name).toUpperCase() + "_DIAG_DIR", {});
+    }
+}
+
+//==============================================================================
+/** One step of the undo history or a part of one: parameters with the value before and after. It is made when the
+    edit has already happened, so the first perform() (UndoManager calls it when the action is added) does nothing. */
+class FxAudioProcessor::Edits : public juce::UndoableAction
+{
+public:
+    Edits (FxAudioProcessor& p, std::vector<Edit> e) : owner (p), edits (std::move (e)) {}
+    bool perform() override
+    {
+        if (std::exchange (done, true))
+            owner.applyEdits (edits, true);
+        return true;
+    }
+    bool undo() override
+    {
+        owner.applyEdits (edits, false);
+        return true;
+    }
+
+private:
+    FxAudioProcessor& owner;
+    std::vector<Edit> edits;
+    bool done = false;
+};
+
+//==============================================================================
 FxAudioProcessor::FxAudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
-      apvts (*this, &undoManager, "STATE", createParameterLayout()),
+      apvts (*this, nullptr, "STATE", createParameterLayout()),      // (no UndoManager: it would record the host's changes too)
       presets (apvts)
 {
     auto raw = [this] (const juce::String& id) { return apvts.getRawParameterValue (id); };
@@ -36,9 +73,11 @@ FxAudioProcessor::FxAudioProcessor()
     rBypass = raw (pid::bypass); rEqByp = raw (pid::eqbyp); rMaskRef = raw (pid::maskRef); rDelta = raw (pid::delta);
 
     auto& reg = Registry::get();
-    slotIndex = reg.acquire (this);
-    instanceName = juce::String (JucePlugin_Name) + " " + juce::String (slotIndex + 1);
+    reg.addListener (this);
+    slotIndex = reg.acquire();
+    instanceName = juce::String (JucePlugin_Name) + " " + juce::String (slotIndex >= 0 ? slotIndex + 1 : reg.getNumInstances());
     publishName();
+    alwaysPublish = diagnosticsDir().isNotEmpty();
     if (slotIndex >= 0)
         engine.setPublishSlot (&reg.slot (slotIndex));
 
@@ -47,10 +86,15 @@ FxAudioProcessor::FxAudioProcessor()
     if (reg.isTrackingBypassed())
         if (auto* p = apvts.getParameter (pid::trkbyp))
             p->setValueNotifyingHost (1.0f);
+    for (auto* p : getParameters())
+        p->addListener (this);
 }
 
 FxAudioProcessor::~FxAudioProcessor()
 {
+    Registry::get().removeListener (this);
+    for (auto* p : getParameters())
+        p->removeListener (this);
     cancelPendingUpdate();
     apvts.removeParameterListener (pid::trkbyp, this);
     apvts.removeParameterListener (pid::maskOn, this);
@@ -124,7 +168,11 @@ void FxAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.reset();
     for (auto& w : work)
         w.assign ((size_t) juce::jmax (4096, samplesPerBlock), 0.0);
-    setLatencySamples (Registry::get().isTrackingBypassed() ? 0 : engine.getLatency());
+    const bool tracking = Registry::get().isTrackingBypassed();
+    track = tracking ? Track::on : Track::off;
+    trackPos = 0;
+    trackFade = juce::jmax (1, juce::roundToInt (sampleRate * 0.005));
+    setLatencySamples (tracking ? 0 : engine.getLatency());
 }
 
 void FxAudioProcessor::releaseResources()
@@ -172,15 +220,26 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     if (work[0].empty())        // not prepared: the input goes through as it is
         return;
 
-    // tracking bypass: every instance passes its input straight through, with no latency
+    // Tracking bypass: every instance passes its input straight through, with no latency. Going there, the processed
+    // signal fades into the input over 5 ms. Coming back, the input fades out while the signal fades into the empty
+    // engine, where it comes out again one latency later. (The displays get no new audio meanwhile: they fall.)
     if (Registry::get().isTrackingBypassed())
     {
-        wasTracking.store (true, std::memory_order_relaxed);
-        blockCount.fetch_add (1);
-        return;
+        if (track == Track::on)
+            return;
+        if (track != Track::goingOn)
+        {
+            track = Track::goingOn;
+            trackPos = 0;
+        }
     }
-    const bool afterTracking = wasTracking.exchange (false), afterReset = resetPending.exchange (false);
-    if (afterTracking || afterReset)
+    else if (track == Track::on || track == Track::goingOn)
+    {
+        track = Track::comingBack;
+        trackPos = 0;
+        engine.reset();
+    }
+    if (resetPending.exchange (false))
         engine.reset();
 
     int nSc = 0;
@@ -206,6 +265,13 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
         return std::isfinite (d) ? juce::jlimit (-1.0e6, 1.0e6, d) : 0.0;
     };
 
+    // how far the tracking bypass fade is at sample k from trackPos: 0..1, without a corner at either end
+    auto faded = [this] (int k) noexcept
+    {
+        const double x = juce::jmin (1.0, (double) (trackPos + k) / trackFade);
+        return x * x * (3.0 - 2.0 * x);
+    };
+
     const int cap = (int) work[0].size();
     for (int pos = 0; pos < n; pos += cap)
     {
@@ -217,6 +283,9 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
             const Float* src = main.getReadPointer (c) + pos;
             for (int k = 0; k < len; ++k)
                 io[c][k] = clean (src[k]);
+            if (track == Track::comingBack)
+                for (int k = 0; k < len && trackPos + k < trackFade; ++k)
+                    io[c][k] *= faded (k);
         }
         for (int c = 0; c < nSc; ++c)
         {
@@ -225,11 +294,57 @@ void FxAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
                 work[2 + c][(size_t) k] = clean (src[k]);
         }
         engine.process (io, len, sc, nSc);
+
+        // Nothing in the engine should be able to make a NaN out of a clean input. If something does (a value that is
+        // no number in a damaged session, say), it must not stay in the filters: silence and a fresh start.
+        bool finite = true;
+        for (int c = 0; c < nCh; ++c)
+            for (int k = 0; k < len; ++k)
+                finite = finite && std::isfinite (io[c][k]);
+        if (! finite)
+        {
+            engine.reset();
+            for (int c = 0; c < nCh; ++c)
+                std::fill (io[c], io[c] + len, 0.0);
+        }
+
         for (int c = 0; c < nCh; ++c)
         {
-            Float* dst = main.getWritePointer (c) + pos;
-            for (int k = 0; k < len; ++k)
-                dst[k] = (Float) io[c][k];
+            Float* dst = main.getWritePointer (c) + pos;     // (still holds the input)
+            if (track == Track::off)
+            {
+                for (int k = 0; k < len; ++k)
+                    dst[k] = (Float) io[c][k];
+            }
+            else
+            {
+                for (int k = 0; k < len; ++k)
+                {
+                    const double g = faded (k);
+                    if (track == Track::goingOn)
+                    {
+                        if (g < 1.0)
+                            dst[k] = (Float) (io[c][k] * (1.0 - g) + clean (dst[k]) * g);
+                    }
+                    else
+                    {
+                        dst[k] = (Float) (g < 1.0 ? io[c][k] + clean (dst[k]) * (1.0 - g) : io[c][k]);
+                    }
+                }
+            }
+        }
+        if (track != Track::off)
+        {
+            trackPos += len;
+            if (trackPos >= trackFade)
+            {
+                if (track == Track::goingOn)
+                {
+                    track = Track::on;       // the rest of this block is the input already
+                    break;
+                }
+                track = Track::off;
+            }
         }
     }
     blockCount.fetch_add (1);
@@ -256,10 +371,25 @@ void FxAudioProcessor::parameterChanged (const juce::String& id, float value)
         Registry::get().setTrackingFlag (value > 0.5f);    // audio follows at once
         triggerAsyncUpdate();                              // latency + the other instances on the message thread
     }
-    else if (id == pid::maskOn && slotIndex >= 0)
+    else if (id == pid::maskOn)
     {
-        Registry::get().slot (slotIndex).maskingOn.store (value > 0.5f);
+        maskParamOn.store (value > 0.5f);
+        updateMaskingFlag();
     }
+}
+
+// One instance with Masking on makes every instance analyse its audio. Masking is saved with the session: without an
+// editor to show it in, that work would go on in every instance for nobody.
+void FxAudioProcessor::updateMaskingFlag()
+{
+    if (slotIndex >= 0)
+        Registry::get().slot (slotIndex).maskingOn.store (maskParamOn.load() && (alwaysPublish || editorsOpen.load() > 0));
+}
+
+void FxAudioProcessor::editorOpened (bool open)
+{
+    editorsOpen.fetch_add (open ? 1 : -1);
+    updateMaskingFlag();
 }
 
 void FxAudioProcessor::handleAsyncUpdate()
@@ -341,8 +471,8 @@ bool FxAudioProcessor::applyLevelMatch()
     float change = 0.0f;
     auto* t = apvts.getParameter (pid::outT);
     auto* n = apvts.getParameter (pid::outN);
-    if (t == nullptr || n == nullptr || ! getLoudnessChange (change))
-        return false;
+    if (t == nullptr || n == nullptr || Registry::get().isTrackingBypassed() || ! getLoudnessChange (change))
+        return false;            // (tracking bypass: the reading is from before it)
     // both streams move by the same amount (their balance stays), as far as the +-30 dB of Output allows
     const float vT = t->convertFrom0to1 (t->getValue()), vN = n->convertFrom0to1 (n->getValue());
     const float d = juce::jlimit (-30.0f - juce::jmin (vT, vN), 30.0f - juce::jmax (vT, vN), -change);
@@ -390,7 +520,7 @@ bool FxAudioProcessor::getMaskingInputs (float* ownPre, float& tonPre, float* ow
 // detection sees (levels averaged over about 0.4 s) to <dir>/diag_<slot>.txt, so a host test can check it without the editor.
 void FxAudioProcessor::writeDiagnostics()
 {
-    const auto dir = juce::SystemStats::getEnvironmentVariable (juce::String (JucePlugin_Name).toUpperCase() + "_DIAG_DIR", {});
+    const auto dir = diagnosticsDir();
     if (dir.isEmpty() || slotIndex < 0)
         return;
     float pre[kMaskBands], post[kMaskBands], ref[kMaskBands], a[kMaskBands];
@@ -431,63 +561,118 @@ void FxAudioProcessor::writeDiagnostics()
 }
 
 //==============================================================================
-void FxAudioProcessor::flushEdits()
-{
-    apvts.copyState();      // copying the state is JUCE's public way of writing pending parameter values into it
-}
-
 void FxAudioProcessor::beginUserAction()
 {
-    flushEdits();
-    undoManager.beginNewTransaction();
+    history[abActive].beginNewTransaction();
     ++userActions;
 }
 
-void FxAudioProcessor::endUserAction() { flushEdits(); }
-
-void FxAudioProcessor::undo()
+void FxAudioProcessor::beginUserActionEarly()
 {
-    flushEdits();
-    undoManager.undo();
+    beginUserAction();
+    earlyBegun = true;
 }
 
-void FxAudioProcessor::redo()
+void fx::beginEarlyUserAction (juce::AudioProcessor& p)
 {
-    flushEdits();
-    undoManager.redo();
+    if (auto* f = dynamic_cast<FxAudioProcessor*> (&p))
+        f->beginUserActionEarly();
+}
+
+void FxAudioProcessor::undo() { history[abActive].undo(); }
+void FxAudioProcessor::redo() { history[abActive].redo(); }
+
+void FxAudioProcessor::parameterGestureChanged (int index, bool starting)
+{
+    if (applyingHistory || ! juce::MessageManager::existsAndIsCurrentThread())
+        return;
+    auto* p = dynamic_cast<juce::RangedAudioParameter*> (getParameters()[index]);
+    if (p == nullptr || pid::isGlobal (p->getParameterID()))
+        return;
+    auto open = std::find_if (openEdits.begin(), openEdits.end(), [p] (const Edit& e) { return e.param == p; });
+    if (starting)
+    {
+        if (open == openEdits.end())
+            openEdits.push_back ({ p, p->getValue(), 0.0f });
+        ++openGestures;
+        return;
+    }
+    if (open == openEdits.end())
+        return;                       // begun before a session was loaded
+    if (--openGestures > 0)
+        return;
+    // the last open gesture has ended (a handle or a link grip moves several parameters at once): write it down
+    std::vector<Edit> changed;
+    for (auto& e : openEdits)
+    {
+        e.after = e.param->getValue();
+        if (e.after != e.before)
+            changed.push_back (e);
+    }
+    openEdits.clear();
+    openGestures = 0;
+    if (! changed.empty())
+        history[abActive].perform (new Edits (*this, std::move (changed)));
+}
+
+void FxAudioProcessor::applyEdits (const std::vector<Edit>& edits, bool forward)
+{
+    applyingHistory = true;
+    for (size_t k = 0; k < edits.size(); ++k)
+    {
+        const auto& e = edits[forward ? k : edits.size() - 1 - k];
+        e.param->beginChangeGesture();
+        e.param->setValueNotifyingHost (forward ? e.after : e.before);
+        e.param->endChangeGesture();
+    }
+    applyingHistory = false;
+}
+
+// The A/B slots are saved with the session but are no parameters: the host learns of a change to them only from here.
+void FxAudioProcessor::slotStateChanged()
+{
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
 //==============================================================================
 void FxAudioProcessor::selectSlot (int slot)
 {
     slot = juce::jlimit (0, 1, slot);
-    const juce::ScopedLock sl (abLock);
     if (slot == abActive)
         return;
-    abSlot[abActive] = apvts.copyState();
-    if (abSlot[slot].isValid())
     {
-        // A and B are two sound settings. What presets leave alone (bypasses, solo, Delta, the analyzer and masking
-        // view) stays as it is now: a slot stored earlier, or in another session, must not switch the whole
-        // session's tracking bypass or change which track masking detection looks at.
-        auto tree = abSlot[slot].createCopy();
-        for (int i = 0; i < tree.getNumChildren(); ++i)
+        const juce::ScopedLock sl (abLock);
+        abSlot[abActive] = apvts.copyState();
+        if (abSlot[slot].isValid())
         {
-            auto c = tree.getChild (i);
-            const auto id = c.getProperty ("id").toString();
-            if (pid::isGlobal (id))
-                if (auto* p = apvts.getParameter (id))
-                    c.setProperty ("value", p->convertFrom0to1 (p->getValue()), nullptr);
+            // A and B are two sound settings. What presets leave alone (bypasses, solo, Delta, the analyzer and masking
+            // view) stays as it is now: a slot stored earlier, or in another session, must not switch the whole
+            // session's tracking bypass or change which track masking detection looks at.
+            auto tree = abSlot[slot].createCopy();
+            for (int i = 0; i < tree.getNumChildren(); ++i)
+            {
+                auto c = tree.getChild (i);
+                const auto id = c.getProperty ("id").toString();
+                if (pid::isGlobal (id))
+                    if (auto* p = apvts.getParameter (id))
+                        c.setProperty ("value", p->convertFrom0to1 (p->getValue()), nullptr);
+            }
+            apvts.replaceState (tree);
         }
-        apvts.replaceState (tree);
+        abActive = slot;
     }
-    abActive = slot;
+    history[slot].beginNewTransaction();
+    slotStateChanged();
 }
 
 void FxAudioProcessor::copyActiveToOther()
 {
-    const juce::ScopedLock sl (abLock);
-    abSlot[1 - abActive] = apvts.copyState();
+    {
+        const juce::ScopedLock sl (abLock);
+        abSlot[1 - abActive] = apvts.copyState();
+    }
+    history[1 - abActive].clearUndoHistory();      // its steps were about settings that are gone now
+    slotStateChanged();
 }
 
 void FxAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -533,6 +718,14 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (xml == nullptr || ! xml->hasTagName ("PluginState"))
         return;
 
+    // a value that is not a number (a damaged session) would be taken over as it is and saved again
+    auto useDefaultForNaN = [this] (juce::ValueTree c)
+    {
+        if (! std::isfinite ((float) c.getProperty ("value")))
+            if (auto* p = apvts.getParameter (c.getProperty ("id").toString()))
+                c.setProperty ("value", p->convertFrom0to1 (p->getDefaultValue()), nullptr);
+    };
+
     if (auto* st = xml->getChildByName (apvts.state.getType()))
     {
         auto tree = juce::ValueTree::fromXml (*st);
@@ -554,11 +747,16 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
         {
             auto c = tree.getChild (i);
             const auto id = c.getProperty ("id").toString();
+            useDefaultForNaN (c);
             if (id == pid::trkbyp)  c.setProperty ("value", Registry::get().isTrackingBypassed() ? 1.0f : 0.0f, nullptr);
             if (id == pid::maskRef && (float) c.getProperty ("value") >= 2.0f) c.setProperty ("value", 0.0f, nullptr);
         }
         apvts.replaceState (tree);
     }
+    history[0].clearUndoHistory();
+    history[1].clearUndoHistory();
+    openEdits.clear();
+    openGestures = 0;
 
     presets.setCurrentFromState (xml->getStringAttribute ("presetName"));
     uiWidth = xml->getIntAttribute ("uiW", uiWidth);
@@ -581,7 +779,11 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
         abSlot[s] = {};
         if (auto* holder = xml->getChildByName ("AB" + juce::String (s)))
             if (auto* inner = holder->getFirstChildElement())
+            {
                 abSlot[s] = juce::ValueTree::fromXml (*inner);
+                for (int i = 0; i < abSlot[s].getNumChildren(); ++i)
+                    useDefaultForNaN (abSlot[s].getChild (i));
+            }
     }
 }
 

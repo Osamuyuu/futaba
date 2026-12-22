@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <utility>
+
 #include "Engine.h"
 #include "Masking.h"
 #include "Params.h"
@@ -10,6 +12,7 @@
 class FxAudioProcessor : public juce::AudioProcessor,
                          private fx::TrackingListener,
                          private juce::AudioProcessorValueTreeState::Listener,
+                         private juce::AudioProcessorParameter::Listener,
                          private juce::AsyncUpdater
 {
 public:
@@ -47,13 +50,18 @@ public:
     fx::EngineParams readParams() const noexcept;
     bool isStereo() const noexcept { return getTotalNumOutputChannels() > 1; }
 
-    // Undo history (message thread). The state tree, and with it the undo history, only learns of parameter
-    // changes when JUCE's timer copies them over (every 20 to 500 ms). These write them down at once, so an
-    // edit is in the history the moment it ends and cannot slip into the next step or be missed by Undo.
-    void flushEdits();
-    void beginUserAction();          // on mouse down: finish what is pending, start a new undo step
+    // Undo history (message thread). It holds what the editor did to the sound settings and nothing else: every edit
+    // of the editor is a parameter gesture and is written down the moment the gesture ends; what the host moves
+    // (automation, a controller) has no gesture here. The switches presets and A/B leave alone (pid::isGlobal:
+    // bypasses, solo, Delta, view settings) are left alone by Undo as well. A and B have a history each.
+    void beginUserAction();          // on mouse down: the edits from here on are a new undo step
+    void beginUserActionEarly();     // the same, from a component whose own mouseDown makes an edit: JUCE calls that
+                                     // before the editor's mouse listener, which then does not begin another step
+    bool takeEarlyBegin() noexcept { return std::exchange (earlyBegun, false); }
     int getUserActionCount() const noexcept { return userActions; }   // goes up with every beginUserAction()
-    void endUserAction();            // on mouse up: the edit just made is now undoable
+    void endUserAction() noexcept { earlyBegun = false; }             // on mouse up
+    bool canUndo() const { return history[abActive].canUndo(); }
+    bool canRedo() const { return history[abActive].canRedo(); }
     void undo();
     void redo();
 
@@ -83,7 +91,17 @@ public:
     // tracking bypass (all instances in the process)
     void setTrackingBypass (bool on);
 
-    juce::UndoManager undoManager;
+    // Masking detection analyses only while somebody can see it: the editor reports itself here.
+    void editorOpened (bool open);
+
+    /** What a band's dynamics are doing now, for the display (message thread): 0 while no audio is coming in, when the
+        engine's last value just stays where it was. displayLive is kept by the editor's timer. */
+    float getShownBandDyn (int band, int stream) const noexcept
+    {
+        return displayLive ? engine.bandDynDb[band][stream].load (std::memory_order_relaxed) : 0.0f;
+    }
+    bool displayLive = true;
+
     juce::AudioProcessorValueTreeState apvts;
     fx::Engine engine;
     fx::PresetManager presets;
@@ -105,7 +123,11 @@ private:
     template <typename Float> void processAny (juce::AudioBuffer<Float>&);
     void trackingBypassChanged (bool on) override;
     void parameterChanged (const juce::String& id, float value) override;
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int parameterIndex, bool starting) override;
     void handleAsyncUpdate() override;
+    void updateMaskingFlag();
+    void slotStateChanged();
     void publishName();
     void writeDiagnostics();
 
@@ -130,8 +152,25 @@ private:
 
     int slotIndex = -1;
     juce::String instanceName, trackName, pendingRefName;
-    std::atomic<bool> wasTracking { false }, resetPending { false };
-    int userActions = 0;
+    std::atomic<bool> resetPending { false };
+
+    // Tracking bypass on the audio thread: 5 ms fades instead of a jump in the middle of the audio
+    enum class Track { off, goingOn, on, comingBack };
+    Track track = Track::off;
+    int trackPos = 0, trackFade = 240;
+
+    // Undo: the parameters whose gesture is open, with the value they had when it began
+    struct Edit { juce::AudioProcessorParameter* param; float before, after; };
+    class Edits;
+    void applyEdits (const std::vector<Edit>&, bool forward);
+    juce::UndoManager history[2];                 // one per A/B slot
+    std::vector<Edit> openEdits;
+    int openGestures = 0, userActions = 0;
+    bool applyingHistory = false, earlyBegun = false;
+
+    std::atomic<bool> maskParamOn { false };
+    std::atomic<int> editorsOpen { 0 };
+    bool alwaysPublish = false;                   // the test hook reads masking detection without an editor
     std::vector<double> work[4];
 
     juce::ValueTree abSlot[2];

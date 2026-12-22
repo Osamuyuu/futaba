@@ -1,5 +1,6 @@
 #include "Masking.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace fx
@@ -32,7 +33,7 @@ Registry& Registry::get()
     return r;
 }
 
-int Registry::acquire (TrackingListener* owner)
+int Registry::acquire()
 {
     const juce::ScopedLock sl (lock);
     for (int i = 0; i < kMaxInstances; ++i)
@@ -51,7 +52,6 @@ int Registry::acquire (TrackingListener* owner)
             s.hasSidechain.store (false);
             s.serial.store (nextSerial++);
             names[i] = {};
-            owners[i] = owner;
             s.used.store (true);
             return i;
         }
@@ -66,15 +66,29 @@ void Registry::release (int i)
     const juce::ScopedLock sl (lock);
     slots[i].used.store (false);
     slots[i].maskingOn.store (false);
-    owners[i] = nullptr;
     names[i] = {};
+}
+
+void Registry::addListener (TrackingListener* l)
+{
+    const juce::ScopedLock sl (lock);
+    listeners.push_back (l);
+}
+
+void Registry::removeListener (TrackingListener* l)
+{
+    const juce::ScopedLock sl (lock);
+    listeners.erase (std::remove (listeners.begin(), listeners.end(), l), listeners.end());
     // tracking bypass belongs to the instances that are there: with the last one gone (project closed) it is over,
     // so the next project in the same host process does not start out bypassed
-    bool any = false;
-    for (auto& s : slots)
-        any = any || s.used.load();
-    if (! any)
+    if (listeners.empty())
         tracking.store (false);
+}
+
+int Registry::getNumInstances() const
+{
+    const juce::ScopedLock sl (lock);
+    return (int) listeners.size();
 }
 
 void Registry::setName (int i, const juce::String& name)
@@ -121,9 +135,8 @@ void Registry::broadcastTracking (bool on)
 {
     tracking.store (on);
     const juce::ScopedLock sl (lock);
-    for (auto* o : owners)
-        if (o != nullptr)
-            o->trackingBypassChanged (on);
+    for (size_t i = 0; i < listeners.size(); ++i)
+        listeners[i]->trackingBypassChanged (on);
 }
 
 //==============================================================================

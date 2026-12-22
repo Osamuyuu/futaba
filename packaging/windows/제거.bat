@@ -7,6 +7,9 @@ if not exist "%DST%" (
     goto :end
 )
 
+rem "/elevated" marks the copy of this script that was started with administrator rights below (it never asks again)
+if /i "%~1"=="/elevated" goto :remove
+
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo Asking for administrator permission - click "Yes" in the Windows prompt...
@@ -18,10 +21,24 @@ if %errorlevel% neq 0 (
     goto :verify
 )
 
-rmdir /s /q "%DST%"
+:remove
+rem The Futaba.vst3 folder or, from another way of installing, one file of that name. A program that has Futaba
+rem loaded keeps the plug-in file locked: then nothing is removed (not the rest of the folder around it either).
+set "OLD=%DST%\Contents\x86_64-win\Futaba.vst3"
+if not exist "%DST%\" set "OLD=%DST%"
+if exist "%OLD%" (
+    2>nul ( >>"%OLD%" (call ) ) || goto :removed
+)
+if exist "%DST%\" (rmdir /s /q "%DST%" >nul 2>&1) else (del /f /q "%DST%" >nul 2>&1)
+:removed
 if /i "%~1"=="/elevated" exit /b
 
 :verify
-if exist "%DST%" (echo [FAIL] Could not remove %DST%) else (echo [OK] Removed %DST%)
+if exist "%DST%" (
+    echo [FAIL] Could not remove %DST%
+    echo        Close Studio One and any other program that has Futaba loaded, then run this again.
+) else (
+    echo [OK] Removed %DST%
+)
 :end
 if /i not "%~1"=="/nopause" pause

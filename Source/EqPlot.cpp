@@ -1,5 +1,7 @@
 #include "EqPlot.h"
 
+#include <algorithm>
+
 namespace fx
 {
 
@@ -49,13 +51,14 @@ EqPlot::EqPlot (FxAudioProcessor& p)
     maskStrip.addAndMakeVisible (maskDir);
     maskStrip.addAndMakeVisible (nameLabel);
     maskStrip.addAndMakeVisible (nameEdit);
+    maskFull.setText (ko (u8"이 프로젝트에 Futaba가 ") + juce::String (kMaxInstances) + ko (u8"개를 넘어서 이 인스턴스에서는 Masking을 쓸 수 없습니다"));
+    maskStrip.addChildComponent (maskFull);
     addChildComponent (maskStrip);
 
     maskRef.onClick = [this]
     {
         juce::Component::SafePointer<EqPlot> safe (this);
-        createReferenceMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&maskRef),
-                                             [safe] (int r) { if (safe != nullptr) safe->referenceMenuChosen (r); });
+        showMenu (createReferenceMenu(), maskRef, [safe] (int r) { if (safe != nullptr) safe->referenceMenuChosen (r); });
     };
     maskDir.onClick = [this] { setPlainGesture (pMaskDir, pMaskDir->getValue() > 0.5f ? 0.0f : 1.0f); };
     nameEdit.setEditable (true, true, false);
@@ -171,6 +174,12 @@ void EqPlot::layoutChildren()
         maskStrip.setBounds (strip);
         auto s = maskStrip.getLocalBounds().reduced (8, 4);
         maskTitle.setBounds (s.removeFromLeft (72));
+        // more instances than masking detection has places for: say so instead of showing controls that do nothing
+        const bool full = proc.getSlotIndex() < 0;
+        maskFull.setBounds (s);
+        maskFull.setVisible (full);
+        for (auto* c : std::initializer_list<juce::Component*> { &maskType, &sensLabel, &maskSens, &refLabel, &maskRef, &maskDir })
+            c->setVisible (! full);
         maskType.setBounds (s.removeFromLeft (104));
         sensLabel.setBounds (s.removeFromLeft (78));
         s.removeFromLeft (5);
@@ -180,7 +189,7 @@ void EqPlot::layoutChildren()
         maskRef.setBounds (s.removeFromLeft (juce::jlimit (110, 190, s.getWidth() - 420)));
         s.removeFromLeft (8);
         maskDir.setBounds (s.removeFromLeft (156));
-        const int nw = juce::jlimit (0, 170, s.getWidth() - 96);
+        const int nw = full ? 0 : juce::jlimit (0, 170, s.getWidth() - 96);
         nameEdit.setBounds (s.removeFromRight (nw));
         s.removeFromRight (5);
         nameLabel.setBounds (s.removeFromRight (juce::jmin (88, s.getWidth())));
@@ -288,7 +297,7 @@ void EqPlot::updateCurves()
 
             if (grp == 0)
             {
-                const float dyn = r.dynFor (s) ? proc.engine.bandDynDb[b][s].load (std::memory_order_relaxed) : 0.0f;
+                const float dyn = r.dynFor (s) ? proc.getShownBandDyn (b, s) : 0.0f;
                 const std::vector<float>* dd = &db;
                 if (std::abs (dyn) > 0.05f)
                 {
@@ -1229,16 +1238,21 @@ EqPlot::Part EqPlot::hitTest (juce::Point<float> pt, int& band) const
     return PartNone;
 }
 
-void EqPlot::gesture (int band, bool begin)
+// Sets a parameter during a drag. Its gesture opens when the drag first changes it: a parameter the drag does not move
+// must not look touched to a host that is writing automation.
+void EqPlot::dragSet (juce::RangedAudioParameter* p, float v)
 {
-    const auto& r = refs[band];
-    juce::RangedAudioParameter* list[] = { r.freq[0], isNumbered (band) ? nullptr : r.freq[1], r.g[0], r.g[1], r.q[0], r.q[1], r.r[0], r.r[1] };
-    for (auto* p : list)
-        if (p != nullptr)
-        {
-            if (begin) p->beginChangeGesture();
-            else       p->endChangeGesture();
-        }
+    if (p == nullptr)
+        return;
+    const float n = p->convertTo0to1 (v);
+    if (std::find (dragOpen.begin(), dragOpen.end(), p) == dragOpen.end())
+    {
+        if (std::abs (n - p->getValue()) < 1.0e-5f)
+            return;
+        p->beginChangeGesture();
+        dragOpen.push_back (p);
+    }
+    p->setValueNotifyingHost (n);
 }
 
 void EqPlot::setBandOn (int band, bool on)
@@ -1251,16 +1265,10 @@ void EqPlot::beginDrag (Part part, int band, juce::Point<float> at, const juce::
     drag = {};
     drag.part = part;
     drag.band = band;
-    drag.start = at;
-    const auto& r = refs[band];
-    for (int s = 0; s < 2; ++s)
-    {
-        drag.f0[s] = plainValue (r.freq[s]);
-        drag.g0[s] = r.g[s] != nullptr ? plainValue (r.g[s]) : 0.0f;
-        drag.q0[s] = plainValue (r.q[s]);
-        drag.r0[s] = r.r[s] != nullptr ? plainValue (r.r[s]) : 0.0f;
-    }
-    gesture (band, true);
+    drag.start = drag.last = at;
+    drag.fine = mods.isCommandDown() && ! mods.isAltDown();
+    drag.shift = mods.isShiftDown();
+    readDragStart();
     if (mods.isCommandDown() && mods.isAltDown())
     {
         // momentary solo while the mouse is down
@@ -1271,11 +1279,25 @@ void EqPlot::beginDrag (Part part, int band, juce::Point<float> at, const juce::
     }
 }
 
+void EqPlot::readDragStart()
+{
+    const auto& r = refs[drag.band];
+    for (int s = 0; s < 2; ++s)
+    {
+        drag.f0[s] = plainValue (r.freq[s]);
+        drag.g0[s] = r.g[s] != nullptr ? plainValue (r.g[s]) : 0.0f;
+        drag.q0[s] = plainValue (r.q[s]);
+        drag.r0[s] = r.r[s] != nullptr ? plainValue (r.r[s]) : 0.0f;
+    }
+}
+
 void EqPlot::endDrag()
 {
     if (drag.band < 0)
         return;
-    gesture (drag.band, false);
+    for (auto* p : dragOpen)
+        p->endChangeGesture();
+    dragOpen.clear();
     if (drag.soloing)
         proc.soloBand.store (-1);
     drag = {};
@@ -1314,11 +1336,11 @@ void EqPlot::mouseDown (const juce::MouseEvent& e)
         if (band >= 0)
         {
             juce::Component::SafePointer<EqPlot> safe (this);
-            createBandMenu (band).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                                                 [safe, band] (int r) { if (safe != nullptr) safe->bandMenuChosen (band, r); });
+            showMenu (createBandMenu (band), *this, [safe, band] (int r) { if (safe != nullptr) safe->bandMenuChosen (band, r); }, true);
         }
         return;
     }
+    proc.beginUserActionEarly();       // a click here can switch a band on or off right away
     if (band >= 0 && e.mods.isAltDown() && ! e.mods.isCommandDown())
     {
         setBandOn (band, false);
@@ -1360,11 +1382,20 @@ void EqPlot::mouseDrag (const juce::MouseEvent& e)
     if (drag.band < 0)
         return;
     const auto& r = refs[drag.band];
-    const bool fine = e.mods.isCommandDown() && ! e.mods.isAltDown();
+    // The values go by the distance from the start of the drag. Ctrl changes how far that takes them and Shift what is
+    // moved: when one of them is pressed or let go on the way, the drag starts anew from there. Otherwise the whole way
+    // so far would be taken with the new meaning, and the value would jump.
+    const bool fine = e.mods.isCommandDown() && ! e.mods.isAltDown(), shift = e.mods.isShiftDown();
+    if (fine != drag.fine || shift != drag.shift)
+    {
+        drag.fine = fine;
+        drag.shift = shift;
+        drag.start = drag.last;
+        readDragStart();
+    }
+    drag.last = e.position;
     const float k = fine ? 0.2f : 1.0f;
     const float dx = (e.position.x - drag.start.x) * k, dy = (e.position.y - drag.start.y) * k;
-    if (std::abs (dx) + std::abs (dy) > 0.5f)
-        drag.moved = true;
     const float dDb = -dy / (graph.getHeight() * 0.5f) * rangeDb();
     const float ratio = std::pow (kMaxHz / kMinHz, dx / juce::jmax (1.0f, graph.getWidth()));
     const bool numbered = isNumbered (drag.band);
@@ -1379,51 +1410,51 @@ void EqPlot::mouseDrag (const juce::MouseEvent& e)
         if (together)
         {
             const float d = juce::jlimit (-30.0f - juce::jmin (drag.r0[0], drag.r0[1]), 30.0f - juce::jmax (drag.r0[0], drag.r0[1]), dDb);
-            setPlainValue (r.r[0], drag.r0[0] + d);
-            setPlainValue (r.r[1], drag.r0[1] + d);
+            dragSet (r.r[0], drag.r0[0] + d);
+            dragSet (r.r[1], drag.r0[1] + d);
         }
         else
-            setPlainValue (r.r[stream], juce::jlimit (-30.0f, 30.0f, drag.r0[stream] + dDb));
+            dragSet (r.r[stream], juce::jlimit (-30.0f, 30.0f, drag.r0[stream] + dDb));
         return;
     }
 
-    if (e.mods.isShiftDown())
+    if (shift)
     {
         // Shift: up / down changes Q, the frequency stays
         const float qr = std::pow (2.0f, -dy / 50.0f);
         if (single)
-            setPlainValue (r.q[stream], juce::jlimit (0.1f, 20.0f, drag.q0[stream] * qr));
+            dragSet (r.q[stream], juce::jlimit (0.1f, 20.0f, drag.q0[stream] * qr));
         else
             for (int s = 0; s < 2; ++s)
-                setPlainValue (r.q[s], juce::jlimit (0.1f, 20.0f, drag.q0[s] * qr));
+                dragSet (r.q[s], juce::jlimit (0.1f, 20.0f, drag.q0[s] * qr));
         return;
     }
 
     if (numbered)
     {
-        setPlainValue (r.freq[0], juce::jlimit (kMinHz, kMaxHz, drag.f0[0] * ratio));
+        dragSet (r.freq[0], juce::jlimit (kMinHz, kMaxHz, drag.f0[0] * ratio));
         if (r.hasGain())
         {
             if (single)
-                setPlainValue (r.g[stream], juce::jlimit (-30.0f, 30.0f, drag.g0[stream] + dDb));
+                dragSet (r.g[stream], juce::jlimit (-30.0f, 30.0f, drag.g0[stream] + dDb));
             else
             {
                 const float d = juce::jlimit (-30.0f - juce::jmin (drag.g0[0], drag.g0[1]), 30.0f - juce::jmax (drag.g0[0], drag.g0[1]), dDb);
-                setPlainValue (r.g[0], drag.g0[0] + d);
-                setPlainValue (r.g[1], drag.g0[1] + d);
+                dragSet (r.g[0], drag.g0[0] + d);
+                dragSet (r.g[1], drag.g0[1] + d);
             }
         }
     }
     else
     {
         if (single)
-            setPlainValue (r.freq[stream], juce::jlimit (kMinHz, kMaxHz, drag.f0[stream] * ratio));
+            dragSet (r.freq[stream], juce::jlimit (kMinHz, kMaxHz, drag.f0[stream] * ratio));
         else
         {
             const float lo = juce::jmin (drag.f0[0], drag.f0[1]), hi = juce::jmax (drag.f0[0], drag.f0[1]);
             const float rr = juce::jlimit (kMinHz / lo, kMaxHz / hi, ratio);
-            setPlainValue (r.freq[0], drag.f0[0] * rr);
-            setPlainValue (r.freq[1], drag.f0[1] * rr);
+            dragSet (r.freq[0], drag.f0[0] * rr);
+            dragSet (r.freq[1], drag.f0[1] * rr);
         }
     }
 }
@@ -1455,7 +1486,7 @@ void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDe
 {
     int band = -1;
     const auto part = hitTest (e.position, band);
-    if (band < 0 || w.deltaY == 0.0f)
+    if (band < 0 || w.deltaY == 0.0f || w.isInertial)      // (not by the momentum after the fingers have left a trackpad)
         return;
     const auto& r = refs[band];
     // a run of wheel steps on one band is an undo step of its own (there is no mouse click to start one)
@@ -1465,7 +1496,17 @@ void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDe
         wheelBand = band;
         wheelAction = proc.getUserActionCount();
     }
-    const float f = std::pow (1.15f, w.deltaY > 0.0f ? 1.0f : -1.0f);
+    // One notch of an ordinary wheel is one step of 15 %. Touch pads and high-resolution wheels send many small messages
+    // for the same movement: each counts for its size. (A notch is 120 units on Windows, which JUCE hands over as 0.234.
+    // On a Mac the events of a trackpad are marked smooth; those of a mouse wheel come in another unit: one step each.)
+    constexpr float notch = 0.5f * 120.0f / 256.0f;
+   #if JUCE_MAC
+    const bool partOfNotch = w.isSmooth;
+   #else
+    const bool partOfNotch = true;
+   #endif
+    const float steps = partOfNotch ? juce::jmin (1.0f, std::abs (w.deltaY) / notch) : 1.0f;
+    const float f = std::pow (1.15f, w.deltaY > 0.0f ? steps : -steps);
     for (int s = 0; s < 2; ++s)
     {
         if ((part == PartT && s == kN) || (part == PartN && s == kT))

@@ -39,7 +39,11 @@ jobs:
           cp -R build/Futaba_artefacts/Release/VST3/Futaba.vst3 ~/Library/Audio/Plug-Ins/VST3/
           killall -9 AudioComponentRegistrar || true
           sleep 2
-          lipo -info build/Futaba_artefacts/Release/VST3/Futaba.vst3/Contents/MacOS/Futaba
+          # both slices in both plug-ins (lipo -info alone also exits 0 for a single-architecture file)
+          for b in build/Futaba_artefacts/Release/VST3/Futaba.vst3/Contents/MacOS/Futaba build/Futaba_artefacts/Release/AU/Futaba.component/Contents/MacOS/Futaba; do
+            lipo -info "$b"
+            lipo "$b" -verify_arch arm64 x86_64
+          done
 
       - name: Apple Audio Unit validation (auval)
         run: auval -v aufx Ftb1 Rply
@@ -75,12 +79,6 @@ jobs:
           path: ui_mac_*.png
           if-no-files-found: ignore
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Futaba-mac.zip
-
   windows:
     runs-on: windows-2022
     steps:
@@ -102,6 +100,12 @@ jobs:
       - name: Measurements, VST3
         run: python tests/check.py build/TestHost_artefacts/Release/TestHost.exe build/Futaba_artefacts/Release/VST3/Futaba.vst3 work_vst3
 
+      - name: UI snapshot and interaction test
+        run: build/UiShot_artefacts/Release/UiShot.exe ui_win
+
+      - name: Installer scripts (on copies that install into a temp folder)
+        run: python tests/check_install_bat.py
+
       - name: Package
         shell: pwsh
         run: |
@@ -115,8 +119,35 @@ jobs:
           name: Futaba-windows
           path: dist/Futaba-windows.zip
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-windows
+          path: ui_win_*.png
+          if-no-files-found: ignore
+
+  # One release with both zips, made only after both platforms have built and passed their tests.
+  # (When each job attached its own zip, a release could be out, and be the latest, without the other platform's zip:
+  # install-mac.sh downloads Futaba-mac.zip from the latest release.)
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ mac, windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Futaba-mac
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Futaba-windows
+          path: dist
+
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Futaba-windows.zip
+          fail_on_unmatched_files: true
+          files: |
+            dist/Futaba-mac.zip
+            dist/Futaba-windows.zip

@@ -38,8 +38,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
     soloButton.onClick = [this]
     {
         juce::Component::SafePointer<BandColumn> safe (this);
-        createSoloMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&soloButton),
-                                        [safe] (int r) { if (safe != nullptr) safe->soloMenuChosen (r); });
+        showMenu (createSoloMenu(), soloButton, [safe] (int r) { if (safe != nullptr) safe->soloMenuChosen (r); });
     };
     setHint (soloButton, ko (u8"Solo — 이 밴드 대역만 듣기: Transient / Both / Tonal 중 선택, 다시 눌러 Off"));
     addAndMakeVisible (soloButton);
@@ -57,8 +56,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
         dynButton.onClick = [this]
         {
             juce::Component::SafePointer<BandColumn> safe (this);
-            createDynMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&dynButton),
-                                           [safe] (int r) { if (safe != nullptr) safe->dynMenuChosen (r); });
+            showMenu (createDynMenu(), dynButton, [safe] (int r) { if (safe != nullptr) safe->dynMenuChosen (r); });
         };
         setHint (dynButton, ko (u8"Dynamics — 이 밴드를 다이내믹 밴드로: Transient / Both / Tonal 중 선택 (Range를 '-'에서 움직여도 켜집니다)"));
         addAndMakeVisible (dynButton);
@@ -306,7 +304,7 @@ void BandColumn::paint (juce::Graphics& g)
             auto bar = (s == kT ? dynMeter.withTrimmedRight (dynMeter.getWidth() / 2 + 1) : dynMeter.withTrimmedLeft (dynMeter.getWidth() / 2 + 1)).toFloat();
             g.setColour (p.meterWell);
             g.fillRect (bar);
-            const float db = refs.dynFor (s) ? proc.engine.bandDynDb[band][s].load (std::memory_order_relaxed) : 0.0f;
+            const float db = refs.dynFor (s) ? proc.getShownBandDyn (band, s) : 0.0f;
             const float half = bar.getWidth() * 0.5f, cx = bar.getCentreX();
             const float w = juce::jlimit (-half, half, db / 30.0f * half);
             g.setColour (s == kT ? p.transient : p.tonal);

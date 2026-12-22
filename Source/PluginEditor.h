@@ -32,6 +32,7 @@ public:
     void saveMenuChosen (int);
     juce::String hintFor (juce::Component*) const;
     void runTimerNow() { timerCallback(); }
+    SaveOverlay* getSaveOverlay() noexcept { return saveOverlay.get(); }
 
     EqPlot plot;
     MasterPanel master;

@@ -1,11 +1,11 @@
 """Measures the built plug-in (VST3 or AU) through TestHost and checks it against expected values.
 usage: python tests/check.py <TestHost executable> <Futaba.vst3 | Futaba.component> <work dir> [section ...]
-Sections: null split eq dyn gdyn pan tracking masking listen state robust cpu
+Sections: null split eq dyn gdyn pan tracking masking listen state text robust cpu
 Everything is written to the work dir only."""
-import os, re, subprocess, sys
+import os, re, shutil, subprocess, sys
 import numpy as np
 import soundfile as sf
-from scipy.signal import hilbert, lfilter
+from scipy.signal import butter, hilbert, lfilter, sosfilt
 
 HOST, VST, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 ONLY = sys.argv[4:]
@@ -43,7 +43,7 @@ def host(insts, extra=(), sr=SR):
             sf.write(fs, sc, sr, subtype='FLOAT')
             cmd += ['--sc', fs]
         outs.append((fi, fo))
-    r = subprocess.run(cmd + list(extra), capture_output=True, text=True)
+    r = subprocess.run(cmd + list(extra), capture_output=True, encoding='utf-8', errors='replace')
     if r.returncode != 0:
         print(r.stdout, r.stderr)
         raise RuntimeError('host failed: %d' % r.returncode)
@@ -208,6 +208,11 @@ if want('null'):
     y, log = run(x, ['B3 Active=@1', 'B3 Gain T=12', 'B3 Gain Tn=12', 'EQ Bypass=@1'])
     v = null_depth(x, y, latency(log)); check('null EQ Bypass with a band boosted', v, '<= -120', v <= -120)
     lat48 = latency(log)
+    band = ['B3 Active=@1', 'B3 Freq=1000', 'B3 Gain T=9', 'B3 Gain Tn=-6']
+    ya, _ = run(x, band)
+    yb, _ = run(x, band, extra=['--block', '100'])
+    v = np.abs(ya - yb).max()
+    check('a static band at block 100 and at block 512: largest difference', v, '= 0', v == 0, '')
     check('latency 48 kHz', lat48, '<= 4096', lat48 <= 4096, 'samples')
 
 # ================================================================ split
@@ -515,6 +520,30 @@ if want('tracking'):
     l2 = latency(log, 2)
     check('without it: latency of instance 2', l2, '= 3584', l2 == 3584, 'samples')
 
+    # switched while the audio runs, with more instances than masking detection has places for (32): every one of them
+    # has to follow, in its audio and in the latency it reports. (--recreate 1 lets the message loop run on the way.)
+    xs = [0.3 * rng.standard_normal((SR, 2)) for _ in range(34)]
+    for what, start, change, want_lat in (('on', '@0', '@1', 0), ('off', '@1', '@0', 3584)):
+        ys, log = host([(x, ([f'Tracking Bypass={start}'] if k == 0 else []), None) for k, x in enumerate(xs)],
+                       ['--change', '0.2', f'Tracking Bypass={change}', '--recreate', '1'])
+        now = [int(l.rsplit(' ', 1)[1]) for l in log.splitlines() if ' check: ' in l]
+        bad = sum(1 for v in now if v != want_lat)
+        check(f'34 instances, Tracking Bypass switched {what}: reported latency not {want_lat}', bad, '= 0', len(now) == 34 and bad == 0, 'instances')
+        tail = slice(int(0.7 * SR), SR)
+        wrong = 0
+        for k, (x, y) in enumerate(zip(xs, ys)):
+            if k == 1:
+                continue          # the one that was re-created on the way
+            ref = np.concatenate([np.zeros((want_lat, 2)), x[:len(x) - want_lat]]) if want_lat else x
+            wrong += 0 if db(np.abs(y[tail] - ref[tail]).max()) <= -120 else 1
+        check(f'  ... whose audio does not have that delay', wrong, '= 0', wrong == 0, 'instances')
+    y, log = run(st(tone(200, -12, 3.5)), extra=['--change', '1.5', 'Tracking Bypass=@1', '--change', '2.2', 'Tracking Bypass=@0'])
+    d2 = np.abs(np.diff(y[:, 0], 2))
+    own = d2[int(1.0 * SR):int(1.3 * SR)].max()
+    for what, a, b in (('on', 1.4, 1.9), ('off', 2.1, 2.25), ('off, the processed signal returning', 2.25, 2.5)):
+        jump = d2[int(a * SR):int(b * SR)].max()
+        check(f'Tracking Bypass switched {what} during a 200 Hz tone: second difference re steady tone', jump / own, '<= 3', jump / own <= 3, 'x')
+
 
 def bandnoise(lo, hi, dbfs, secs):
     n = int(secs * SR)
@@ -607,6 +636,21 @@ if want('listen'):
     jump = d2[int(1.4 * SR):int(1.8 * SR)].max()
     check('Delta switched on during a 200 Hz tone: second difference re steady tone', jump / own, '<= 3', jump / own <= 3, 'x')
 
+    # Delta is what the plug-in changes in what is being heard: also with the phase inverted or one stream soloed
+    y, _ = run(x, ['Delta=@1', 'Phase Invert=@1'])
+    v = db(np.abs(y).max())
+    check('Delta with Phase Invert, nothing dialled in: output peak', v, '<= -120', v <= -120)
+    y3, _ = run(x, pk + ['Delta=@1', 'Phase Invert=@1'])
+    v = db(np.abs(y2 + y3).max())
+    check('Delta with Phase Invert and a band = minus Delta without it', v, '<= -120', v <= -120)
+    y, _ = run(x, ['Delta=@1', 'Solo=Transient'])
+    v = db(np.abs(y).max())
+    check('Delta with Solo Transient, nothing dialled in: output peak', v, '<= -120', v <= -120)
+    pt = ['B3 Active=@1', 'B3 Freq=1000', 'B3 Gain T=9', 'Solo=Transient']
+    (a, b, c) = (run(x, pt)[0], run(x, ['Solo=Transient'])[0], run(x, pt + ['Delta=@1'])[0])
+    v = db(np.abs(a - b - c).max())
+    check('Delta with Solo Transient and a band = what the band changes in that stream', v, '<= -120', v <= -120)
+
     diag = os.path.join(WORK, 'diag_l'); os.makedirs(diag, exist_ok=True)
 
     def loud(sig, params=(), sr=SR):
@@ -681,6 +725,26 @@ if want('state'):
         jump = d2[int(1.4 * SR):int(1.8 * SR)].max()
         check(f'{name} during a 200 Hz tone: second difference re steady tone', jump / own, '<= 3', jump / own <= 3, 'x')
 
+# ================================================================ value texts, as a host's own field converts them
+if want('text'):
+    print('[text] typed values and value texts through the plug-in format')
+    quiet = 0.1 * rng.standard_normal((SR // 10, 2))
+
+    def texts(params):
+        _, log = run(quiet, params)
+        return dict(l.strip()[4:].split(' -> ', 1) for l in log.splitlines() if l.startswith('  set ')), log
+
+    for given, shown in (('B3 Attack T=13.6921', '14 ms'), ('B3 Release T=243.484', '243 ms'), ('B3 Release T=3', '5.0 ms'), ('B3 Release T=0', 'Auto'),
+                         ('B3 Release T=auto', 'Auto'), ('B3 Release T=1.5 s', '1.50 s'), ('B3 Freq=2.5k', '2.50 kHz'), ('B3 Freq=1,000', '1.00 kHz'),
+                         ('B3 Freq=2.5\u314f', '2.50 kHz'), ('B3 Gain T=-3,5', '-3.5 dB'), ('B3 Gain T=-0.03', '0.0 dB'), ('B3 Thresh T=abc', '-30.0 dB'),
+                         ('B3 Pan T=L50', 'L50'), ('B3 Pan T=\u316350', 'L50'), ('Output T=', '0.0 dB')):
+        got, log = texts([given])
+        name = given.split('=', 1)[0]
+        ok = got.get(name) == shown
+        check(f'"{given.encode("ascii", "backslashreplace").decode()}" reads {shown}' + ('' if ok else f' (got {got.get(name)!r})'), 1.0 if ok else 0.0, '= 1', ok, '')
+    line = next((l for l in log.splitlines() if l.startswith('units reported twice')), 'not reported')
+    check(line, 1.0 if line == 'units reported twice: 0' else 0.0, '= 1', line == 'units reported twice: 0', '')
+
 # ================================================================ robustness
 if want('robust'):
     print('[robust] silence, extremes, sample-rate switch, mono, editor')
@@ -710,6 +774,37 @@ if want('robust'):
     lat = latency(log)
     v = db(np.abs(y[lat + 2 * SR:] - x[2 * SR:len(x) - lat]).max()) if np.all(np.isfinite(y)) else 0.0
     check('  one second later the output is the input again: null', v, '<= -120', v <= -120)
+    # what an EQ in front leaves of a clip dies away towards the smallest numbers there are. The next clip after that
+    # used to turn the split's mask, and with it everything from there on, into NaN.
+    for sep in (50, 75, 100):
+        y, log = run(np.concatenate([1e-20 * rng.standard_normal((SR, 2)), 0.3 * rng.standard_normal((SR, 2))]), [f'Transient Separation={sep}'])
+        nf = int(np.sum(~np.isfinite(y)))
+        check(f'noise at 1e-20, then at 0.3, Separation {sep} %: non-finite output samples', nf, '= 0', nf == 0, '')
+    sos = butter(2, 80, 'highpass', fs=SR, output='sos')
+    clip = 0.3 * rng.standard_normal((SR // 2, 2)) * np.hanning(SR // 2)[:, None] ** 0.25
+    insts = []
+    for k in range(16):
+        gap = np.zeros((int((0.14 + 0.0045 * k) * SR), 2))
+        x = np.concatenate([clip, gap, clip])
+        insts.append((sosfilt(sos, np.concatenate([x, np.zeros((SR * 2 - len(x), 2))]), axis=0).astype(np.float32), ['Transient Separation=100'], None))
+    ys, log = host(insts)
+    nf = sum(int(np.sum(~np.isfinite(y))) for y in ys)
+    check('clips 0.14 to 0.21 s apart behind an 80 Hz high pass (16 instances): non-finite output samples', nf, '= 0', nf == 0, '')
+    # paths that are not in the system code page (the folder the plug-in is handed out in has a Hangul name)
+    hangul = os.path.join(WORK, '\ud55c\uae00 \ud3f4\ub354')
+    os.makedirs(hangul, exist_ok=True)
+    fi, fo = os.path.join(hangul, '\uc785\ub825.wav'), os.path.join(hangul, '\ucd9c\ub825.wav')
+    sf.write(fi, 0.2 * np.ones((4800, 2)), SR, subtype='FLOAT')
+    plug = VST
+    if VST.endswith('.vst3'):
+        plug = os.path.join(hangul, 'Futaba.vst3')
+        if not os.path.exists(plug):
+            (shutil.copytree if os.path.isdir(VST) else shutil.copyfile)(VST, plug)
+    r = subprocess.run([HOST, plug, '--inst', fi, fo], capture_output=True, encoding='utf-8', errors='replace')
+    ok = r.returncode == 0 and os.path.exists(fo)
+    check('plug-in, input and output in a folder with a Hangul name', 1.0 if ok else 0.0, '= 1', ok, '')
+    r = subprocess.run([HOST, VST, '--inst', fi, os.path.join(WORK, 'no such folder', 'out.wav')], capture_output=True, encoding='utf-8', errors='replace')
+    check('an output that cannot be written is an error: exit code', r.returncode, '= 6', r.returncode == 6, '')
     x1 = 0.3 * rng.standard_normal((44100, 2)); x2 = 0.3 * rng.standard_normal((96000 * 2, 2))
     f2, o2 = os.path.join(WORK, 'then_in.wav'), os.path.join(WORK, 'then_out.wav')
     sf.write(f2, x2, 96000, subtype='FLOAT')
@@ -735,10 +830,10 @@ if want('cpu'):
     print('[cpu] 48 kHz stereo, 20 s of noise + tone, block 512')
     x = 0.2 * rng.standard_normal((SR * 20, 2)) + st(tone(440, -12, 20))
 
-    def speed(params, sc=None):
+    def speed(params, sc=None, extra=()):
         best = 0
         for _ in range(2):
-            _, log = run(x, params, sc=sc)
+            _, log = run(x, params, sc=sc, extra=extra)
             best = max(best, float(re.search(r'\(([\d.]+)x realtime', log).group(1)))
         return best
     s0 = speed([])
@@ -749,7 +844,9 @@ if want('cpu'):
                   f'B{b} Thresh T=-50', f'B{b} Thresh Tn=-50', f'B{b} Pan Mode=Width (M/S)', f'B{b} Pan T=R40', f'B{b} Pan Tn=L40']
     worst += ['HP Active=@1', 'HP Slope=48 dB/oct', 'LP Active=@1', 'LP Slope=48 dB/oct', 'Global Dyn=Both', 'Global Dyn Range T=-6', 'Global Dyn Range Tn=6',
               'Masking=@1', 'Masking Reference=Sidechain']
-    s1 = speed(worst, sc=x[:, ::-1] * 0.5)
+    # (--diag: without an editor the plug-in analyses for Masking only when the test hook asks for it)
+    diag = os.path.join(WORK, 'diag_c'); os.makedirs(diag, exist_ok=True)
+    s1 = speed(worst, sc=x[:, ::-1] * 0.5, extra=['--diag', diag])
     check('8 bands at 48 dB/oct, all dynamics, M/S, global dynamics, masking: speed', s1, '>= 5', s1 >= 5, 'x realtime')
 
 print()

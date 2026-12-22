@@ -12,7 +12,7 @@ panning. "More thud on the kick without more boom", "tame the sibilance but leav
 The two streams always add up to the input exactly, so with nothing dialled in the plug-in is transparent.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
-- Version 1.1.0 · built with [JUCE](https://juce.com) 9 · 64-bit internal processing · latency 3584 samples at 44.1 / 48 kHz
+- Version 1.1.1 · built with [JUCE](https://juce.com) 9 · 64-bit internal processing · latency 3584 samples at 44.1 / 48 kHz
   (host-compensated; *Tracking Bypass* removes it from every instance at once)
 
 ## 다운로드 / Download
@@ -70,7 +70,8 @@ first blocked attempt.
    limited to the range, with attack / release. The global dynamics do the same broadband, with a knee.
 4. **Panning.** A band's effect is applied per channel pair (L/R or M/S) with a weight per channel: gain-type
    bands scale their gain in dB, the others cross-fade. An assigned band leaves the other channel bit-exact.
-5. **Listening aids.** *Delta* subtracts the equally delayed input from the output. *Match* compares the
+5. **Listening aids.** *Delta* subtracts the equally delayed input from the output, as it would be heard now: with its
+   phase inverted when *Phase* is on, and only the soloed stream when one is soloed. *Match* compares the
    K-weighted (ITU-R BS.1770) energy of the delayed input and of the output over the last 3 s or so; the
    button moves both Output gains by the opposite of that difference.
 6. **Masking detection.** Every instance publishes third-Bark band levels of its input, output and sidechain
@@ -84,10 +85,35 @@ first blocked attempt.
 `tests/check.py` measures the built plug-in in a host (`TestHost`, several instances in one process): null
 against the delayed input, what goes to which stream, response of every filter type and slope against the
 formulas, static curves and timing of the dynamics, key sources, panning and channel assignment, tracking
-bypass, masking detection between two instances, Delta and the Level Match reading against the BS.1770
-K-weighting, state, parameter jumps, extremes, NaN / infinite input, sample rates and speed.
-`tools/UiShot.cpp` renders the editor and runs the interaction tests. CI runs both on macOS (VST3 and AU,
-plus `auval`) and on Windows.
+bypass (also with 34 instances, switched while the audio runs), masking detection between two instances, Delta and the Level Match reading against the BS.1770
+K-weighting, state, parameter jumps, typed values and value texts, extremes, NaN / infinite input, clips behind a high
+pass, sample rates and speed. `tools/UiShot.cpp` renders the editor and runs the interaction tests without putting a
+window on the desktop. `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a
+temporary folder. CI runs the first two on macOS (VST3 and AU, plus `auval`; an Intel runner, so the x86_64 half of the
+universal build) and all three on Windows, and publishes a release only after both platforms have passed.
+
+## Changes in 1.1.1
+
+- Fixed: a clip that starts a certain time after the previous one behind an ordinary high pass or EQ (a level near the
+  smallest float, then a loud onset) turned the split's mask into NaN; the output stayed NaN, also with Bypass on.
+- Fixed: Undo recorded what the host changed and the switches presets leave alone (it could put the whole session into
+  Tracking Bypass), was emptied by every A/B switch, and took a band made with a click together with the edit before it.
+  It now holds the edits made in the window to the sound settings, with a history for A and one for B.
+- Fixed: buttons and the preset list took the keyboard, so that Enter or an arrow key after a click somewhere else
+  pressed a button or loaded the next preset; Ctrl or Shift pressed or let go during a drag made the value jump; a touch
+  pad changed Q far too fast.
+- Fixed: Delta with Phase Invert played the whole signal 6 dB louder, with a soloed stream the other stream.
+- Fixed: from the 33rd instance on, Tracking Bypass did not reach the reported latency. (Masking detection has 32 places;
+  an instance without one says so.) Switching Tracking Bypass fades over 5 ms; its meters fall instead of freezing.
+- Fixed: Attack / Release read "13.6921 ms"; text without a number became 0; units typed with the Korean input mode on and
+  a decimal comma were misread; a time below the range became Auto; VST3 hosts were handed the unit twice; the host was
+  not told when A/B or Copy changed what is saved; *Save as* replaced a preset without asking; menus ignored the theme;
+  masking detection went on in every instance with all windows closed.
+- Fixed: `설치.bat` reported success when the plug-in was in use and had not been replaced; `제거.bat` could not remove a
+  single-file install.
+- New: the settings menu shows the version. The Windows release waits for the macOS tests and runs the UI test.
+- The output is that of 1.1.0 bit for bit in all 287 renders of the 1.1.0 measurement suite (Windows). Only Delta together
+  with Phase or a solo, the 5 ms around a Tracking Bypass switch and the NaN case sound different.
 
 ## Changes in 1.1.0
 

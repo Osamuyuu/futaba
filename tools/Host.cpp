@@ -9,6 +9,7 @@
 //                             [--recreate N]                         (delete / re-create instance 2 N times while running)
 //                             [--editor]
 // "Name=@0.25" sets the normalised value, "Name=Value" goes through the plug-in's text parser.
+// Paths may hold any characters. Exit code 0 = every output file has been written.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -16,10 +17,29 @@
 #include <cstdlib>
 #include <iostream>
 #include <random>
+#include <string>
+#include <vector>
 
 using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+#if JUCE_WINDOWS
+std::vector<std::string> toolArguments();     // tools/HostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    StringArray a;
+   #if JUCE_WINDOWS
+    for (const auto& s : toolArguments())
+        a.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        a.add (String::fromUTF8 (argv[i]));
+   #endif
+    return a;
+}
 
 struct Inst
 {
@@ -44,14 +64,16 @@ static bool writeWav (const String& path, const AudioBuffer<float>& buf, double 
 {
     File f (path);
     f.deleteFile();
-    std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (f);
+    auto stream = std::make_unique<FileOutputStream> (f);
+    if (! stream->openedOk()) { say ("cannot write " + path); return false; }
+    std::unique_ptr<OutputStream> os = std::move (stream);
     WavAudioFormat wav;
     auto writer = wav.createWriterFor (os, AudioFormatWriterOptions{}.withSampleRate (sr)
                                                                      .withNumChannels (buf.getNumChannels())
                                                                      .withBitsPerSample (32)
                                                                      .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
     if (writer == nullptr) { say ("cannot write " + path); return false; }
-    writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+    if (! writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples())) { say ("cannot write " + path); return false; }
     return true;
 }
 
@@ -99,9 +121,11 @@ static bool setLayout (AudioPluginInstance& p, int nCh, int& nSc)
     return false;
 }
 
-int main (int argc, char* argv[])
+int main (int mainArgc, char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
+    const auto argv = commandLine (mainArgc, mainArgv);
+    const int argc = argv.size();
     if (argc < 5) { say ("usage: TestHost plugin.vst3 --inst in.wav out.wav [Name=Value ...] ..."); return 1; }
 
     const String pluginPath (argv[1]);
@@ -206,11 +230,14 @@ int main (int argc, char* argv[])
     {
         in.plug->prepareToPlay (rate, block);
         // VST3 parameter changes reach the processor with the next process call:
-        // run one silent block, then prepare again so processing starts from the final settings
+        // run one silent block, then prepare again so processing starts from the final settings. (releaseResources()
+        // first: JUCE's VST3 hosting ignores a prepareToPlay() with the same rate and block size while the plug-in is
+        // active, and the render would start one block late in the split's 256-sample grid)
         const int nBuf = in.nCh + in.nSc;
         MidiBuffer m;
         if (in.plug->isUsingDoublePrecision()) { AudioBuffer<double> s (nBuf, block); s.clear(); in.plug->processBlock (s, m); }
         else                                   { AudioBuffer<float> s (nBuf, block);  s.clear(); in.plug->processBlock (s, m); }
+        in.plug->releaseResources();
         in.plug->prepareToPlay (rate, block);
     };
 
@@ -234,6 +261,22 @@ int main (int argc, char* argv[])
              + " Hz, " + String (insts[k]->nCh) + " ch, block " + String (block) + (randomBlocks ? " (random sizes)" : "")
              + (insts[k]->nSc > 0 ? ", sidechain " + String (insts[k]->nSc) + " ch" : String())
              + (insts[k]->plug->isUsingDoublePrecision() ? ", double precision" : ""));
+    }
+
+    {
+        // a value text that ends in the unit, and the unit once more as the parameter's label (VST3: the units field)
+        int twice = 0;
+        String which;
+        for (auto* p : insts[0]->plug->getParameters())
+        {
+            const auto label = p->getLabel().trim();
+            if (label.isNotEmpty() && p->getText (0.5f, 100).trimEnd().endsWith (label))
+            {
+                if (++twice <= 3)
+                    which << " " << p->getName (100) << " (" << p->getText (0.5f, 100) << " + " << label << ")";
+            }
+        }
+        say ("units reported twice: " + String (twice) + which);
     }
 
     auto run = [&] (Inst& in, AudioBuffer<float>& bufF, AudioBuffer<double>& bufD, int pos, int n)

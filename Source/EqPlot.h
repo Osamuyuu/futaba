@@ -66,6 +66,7 @@ public:
     ValueField& getMaskSensField() { return maskSens; }
     juce::Button& getMaskDirButton() { return maskDir; }
     juce::Button& getMaskRefButton() { return maskRef; }
+    juce::Component& getMaskFullLabel() { return maskFull; }
     juce::Button& getGroupButton (int i) { return groupButtons[i]; }
 
 private:
@@ -73,9 +74,9 @@ private:
     {
         Part part = PartNone;
         int band = -1;
-        juce::Point<float> start;
-        float f0[2] {}, g0[2] {}, q0[2] {}, r0[2] {};
-        bool soloing = false, moved = false;
+        juce::Point<float> start, last;           // where the drag began (or a modifier last changed), and the last event
+        float f0[2] {}, g0[2] {}, q0[2] {}, r0[2] {};   // the band's values at start
+        bool soloing = false, fine = false, shift = false;
     };
     struct BandCurve
     {
@@ -104,7 +105,8 @@ private:
                       bool wantSame, bool dashed = false);
     void beginDrag (Part, int band, juce::Point<float> at, const juce::ModifierKeys&);
     void endDrag();
-    void gesture (int band, bool begin);
+    void readDragStart();
+    void dragSet (juce::RangedAudioParameter*, float plainValue);
     void setBandOn (int band, bool on);
     int groupOf (int band) const;
     bool anyAssigned() const;
@@ -153,6 +155,7 @@ private:
 
     // interaction
     Drag drag;
+    std::vector<juce::RangedAudioParameter*> dragOpen;   // the parameters this drag has changed: their gestures are open
     int hoverBand = -1;
     int wheelBand = -1, wheelAction = -1;             // the band and user action of the running wheel undo step
     int lastGroup[kNumBands] { -1, -1, -1, -1, -1, -1, -1, -1 };
@@ -161,7 +164,7 @@ private:
 
     // masking controls (shown above the graph while masking detection is on)
     juce::Component maskStrip, groupBar;
-    TextLabel maskTitle, sensLabel, refLabel, nameLabel;
+    TextLabel maskTitle, sensLabel, refLabel, nameLabel, maskFull;
     ChoiceButton maskType;
     ValueField maskSens;
     juce::TextButton maskRef, maskDir;

@@ -40,14 +40,19 @@ struct TrackingListener
 
 /** Process-wide table of the plug-in's instances (all instances in one DAW process share the plug-in
     module, hence this object). Slots live for the life of the process, so a reader can never hold a
-    dangling pointer; an instance going away only clears `used`. */
+    dangling pointer; an instance going away only clears `used`.
+    The slots are what masking detection reads, and there are kMaxInstances of them. Tracking bypass does not go
+    by them: every instance is on the list of listeners, however many there are. */
 class Registry
 {
 public:
     static Registry& get();
 
-    int acquire (TrackingListener* owner);                  // slot index, -1 if the table is full
+    int acquire();                                          // slot index, -1 if the table is full
     void release (int slot);
+    void addListener (TrackingListener*);                   // every instance, from its constructor to its destructor
+    void removeListener (TrackingListener*);
+    int getNumInstances() const;
     SharedSlot& slot (int i) noexcept { return slots[juce::jlimit (0, kMaxInstances - 1, i)]; }
 
     void setName (int slot, const juce::String& name);
@@ -64,7 +69,7 @@ private:
     Registry();
     SharedSlot slots[kMaxInstances];
     juce::String names[kMaxInstances];
-    TrackingListener* owners[kMaxInstances] {};
+    std::vector<TrackingListener*> listeners;
     juce::uint32 nextSerial = 1;
     std::atomic<bool> tracking { false };
     juce::CriticalSection lock;

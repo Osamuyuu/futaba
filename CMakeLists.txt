@@ -5,7 +5,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Futaba VERSION 1.1.0)
+project(Futaba VERSION 1.1.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -91,6 +91,9 @@ option(FUTABA_BUILD_TOOLS "Build the test host / UI snapshot tools" ON)
 if(FUTABA_BUILD_TOOLS)
     juce_add_console_app(TestHost PRODUCT_NAME "TestHost")
     target_sources(TestHost PRIVATE tools/Host.cpp)
+    if(WIN32)
+        target_sources(TestHost PRIVATE tools/HostArgs.cpp)
+    endif()
     target_compile_definitions(TestHost PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     if(APPLE)
@@ -103,8 +106,11 @@ if(FUTABA_BUILD_TOOLS)
 
     juce_add_console_app(UiShot PRODUCT_NAME "UiShot")
     target_sources(UiShot PRIVATE tools/UiShot.cpp ${FUTABA_SOURCES})
-    target_compile_definitions(UiShot PRIVATE "JucePlugin_Name=\"Futaba\"" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-                               JUCE_MODAL_LOOPS_PERMITTED=1)
+    if(WIN32)
+        target_sources(UiShot PRIVATE tools/HostArgs.cpp)
+    endif()
+    target_compile_definitions(UiShot PRIVATE "JucePlugin_Name=\"Futaba\"" "JucePlugin_VersionString=\"${PROJECT_VERSION}\""
+                               JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_compile_options(UiShot PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_link_libraries(UiShot PRIVATE juce::juce_audio_utils juce::juce_dsp
                           PUBLIC juce::juce_recommended_config_flags)

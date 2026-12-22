@@ -17,9 +17,45 @@ juce::Colour tintColour (Tint t) noexcept
 }
 
 //==============================================================================
+juce::Component*& menuParentForTesting()
+{
+    static juce::Component* parent = nullptr;
+    return parent;
+}
+
+void showMenu (juce::PopupMenu menu, juce::Component& target, std::function<void (int)> chosen, bool atMouse)
+{
+    menu.setLookAndFeel (&target.getLookAndFeel());
+    auto options = juce::PopupMenu::Options().withTargetComponent (&target);
+    if (atMouse)
+        options = options.withMousePosition();
+    if (auto* parent = menuParentForTesting())
+        options = options.withParentComponent (parent);
+    menu.showMenuAsync (options, std::move (chosen));
+}
+
+void dropKeyboardFocus (juce::Component& c)
+{
+    if (dynamic_cast<juce::Button*> (&c) != nullptr || dynamic_cast<juce::ComboBox*> (&c) != nullptr)
+        c.setWantsKeyboardFocus (false);
+    for (auto* child : c.getChildren())
+        dropKeyboardFocus (*child);
+}
+
+//==============================================================================
+namespace
+{
+    juce::Component::SafePointer<ValueField>& typingIn()      // the field whose text box is open
+    {
+        static juce::Component::SafePointer<ValueField> field;
+        return field;
+    }
+}
+
 ValueField::ValueField (juce::AudioProcessorValueTreeState& s, const juce::String& id, Tint t)
     : param (s.getParameter (id)),
-      attachment (*param, [this] (float) { repaint(); }, s.undoManager),
+      processor (s.processor),
+      attachment (*param, [this] (float) { repaint(); }, nullptr),
       tint (t)
 {
     jassert (param != nullptr);
@@ -78,11 +114,14 @@ void ValueField::mouseDown (const juce::MouseEvent& e)
         return;
     if (e.mods.isAltDown())
     {
+        beginEarlyUserAction (processor);
         attachment.setValueAsCompleteGesture (param->convertFrom0to1 (param->getDefaultValue()));
         if (onUserChange) onUserChange();
         return;
     }
     startNorm = param->getValue();
+    startPx = lastPx = 0.0f;
+    dragFine = e.mods.isCommandDown();
     dragging = true;
     attachment.beginGesture();
     repaint();
@@ -92,8 +131,17 @@ void ValueField::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging)
         return;
+    // the value goes by the distance from where the drag began. When Ctrl is pressed or let go on the way, the drag
+    // begins anew from there: measured with the new factor, the whole way so far would make the value jump
     const float px = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
-    const float d = px / (e.mods.isCommandDown() ? 1500.0f : 220.0f);
+    if (e.mods.isCommandDown() != dragFine)
+    {
+        dragFine = ! dragFine;
+        startNorm = param->getValue();
+        startPx = lastPx;
+    }
+    lastPx = px;
+    const float d = (px - startPx) / (dragFine ? 1500.0f : 220.0f);
     attachment.setValueAsPartOfGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, startNorm + d)));
     if (onUserChange) onUserChange();
 }
@@ -121,7 +169,8 @@ void ValueField::showEditor()
     editor = std::make_unique<juce::TextEditor>();
     editor->setFont (uiFont (juce::jmin (14.0f, (float) getHeight() * 0.64f)));
     editor->setJustification (juce::Justification::centred);
-    editor->setText (param->getCurrentValueAsText(), false);
+    textShown = param->getCurrentValueAsText();
+    editor->setText (textShown, false);
     editor->setColour (juce::TextEditor::outlineColourId, pal().accent);
     editor->setColour (juce::TextEditor::focusedOutlineColourId, pal().accent);
     editor->setIndents (1, 1);
@@ -131,16 +180,25 @@ void ValueField::showEditor()
     editor->onReturnKey = [this] { closeEditor (true); };
     editor->onEscapeKey = [this] { closeEditor (false); };
     editor->onFocusLost = [this] { closeEditor (true); };
+    typingIn() = this;
     editor->grabKeyboardFocus();
+}
+
+void ValueField::clickedOn (const juce::Component* c)
+{
+    if (auto* field = typingIn().getComponent())
+        if (field->isEditing() && c != field && ! field->isParentOf (c))
+            field->closeEditor (true);
 }
 
 void ValueField::commitText (const juce::String& text)
 {
-    if (text.trim().isNotEmpty())
-    {
-        attachment.setValueAsCompleteGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, param->getValueForText (text))));
-        if (onUserChange) onUserChange();
-    }
+    // (text that is no value for this parameter reads as the value it has: Params.cpp)
+    const float v = juce::jlimit (0.0f, 1.0f, param->getValueForText (text));
+    if (text.trim().isEmpty() || std::abs (v - param->getValue()) < 1.0e-6f)
+        return;
+    attachment.setValueAsCompleteGesture (param->convertFrom0to1 (v));
+    if (onUserChange) onUserChange();
 }
 
 void ValueField::closeEditor (bool apply)
@@ -152,14 +210,15 @@ void ValueField::closeEditor (bool apply)
     old->onFocusLost = nullptr;
     removeChildComponent (old.get());
     juce::MessageManager::callAsync ([o = std::shared_ptr<juce::TextEditor> (std::move (old))] {});
-    if (apply)
+    // left as it was: nothing is set. (The text shows fewer digits than the value has; taking it over would round it.)
+    if (apply && text != textShown)
         commitText (text);
     repaint();
 }
 
 //==============================================================================
 PairField::PairField (juce::AudioProcessorValueTreeState& s, const juce::String& idT, const juce::String& idN)
-    : t (s, idT, Tint::Transient), n (s, idN, Tint::Tonal)
+    : t (s, idT, Tint::Transient), n (s, idN, Tint::Tonal), processor (s.processor)
 {
     addAndMakeVisible (t);
     addAndMakeVisible (n);
@@ -232,11 +291,14 @@ void PairField::mouseDown (const juce::MouseEvent& e)
         return;
     if (e.mods.isAltDown())
     {
+        beginEarlyUserAction (processor);
         for (auto* f : { &t, &n })
             setPlainGesture (f->getParameter(), f->getParameter()->convertFrom0to1 (f->getParameter()->getDefaultValue()));
         if (onUserChange) onUserChange();
         return;
     }
+    startPx = lastPx = 0.0f;
+    dragFine = e.mods.isCommandDown();
     beginLinked();
 }
 
@@ -245,7 +307,15 @@ void PairField::mouseDrag (const juce::MouseEvent& e)
     if (! linking)
         return;
     const float px = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
-    dragLinked (px / (e.mods.isCommandDown() ? 1500.0f : 220.0f));
+    if (e.mods.isCommandDown() != dragFine)       // from here on with the other factor (see ValueField::mouseDrag)
+    {
+        dragFine = ! dragFine;
+        startT = t.getParameter()->getValue();
+        startN = n.getParameter()->getValue();
+        startPx = lastPx;
+    }
+    lastPx = px;
+    dragLinked ((px - startPx) / (dragFine ? 1500.0f : 220.0f));
 }
 
 void PairField::mouseUp (const juce::MouseEvent&) { endLinked(); }
@@ -263,7 +333,7 @@ void PairField::mouseDoubleClick (const juce::MouseEvent&)
 ChoiceButton::ChoiceButton (juce::AudioProcessorValueTreeState& s, const juce::String& id, juce::StringArray names)
     : juce::Button (id),
       param (dynamic_cast<juce::AudioParameterChoice*> (s.getParameter (id))),
-      attachment (*param, [this] (float) { repaint(); }, s.undoManager),
+      attachment (*param, [this] (float) { repaint(); }, nullptr),
       shortNames (std::move (names))
 {
     jassert (param != nullptr);
@@ -314,8 +384,7 @@ juce::PopupMenu ChoiceButton::createMenu() const
 void ChoiceButton::clicked()
 {
     juce::Component::SafePointer<ChoiceButton> safe (this);
-    createMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                                [safe] (int r) { if (safe != nullptr && r > 0) safe->setIndex (r - 1); });
+    showMenu (createMenu(), *this, [safe] (int r) { if (safe != nullptr && r > 0) safe->setIndex (r - 1); });
 }
 
 //==============================================================================
@@ -361,24 +430,48 @@ void GearButton::paintButton (juce::Graphics& g, bool over, bool down)
 }
 
 //==============================================================================
-SaveOverlay::SaveOverlay (std::function<void (const juce::String&)> onSave, std::function<void()> onCancel)
+SaveOverlay::SaveOverlay (std::function<Result (const juce::String&, bool)> onSave, std::function<void()> onCancel)
     : save (std::move (onSave)), cancel (std::move (onCancel))
 {
-    title.setText (ko (u8"프리셋 이름"), juce::dontSendNotification);
     title.setFont (uiFont (15.0f, true));
     addAndMakeVisible (title);
 
     nameEditor.setFont (uiFont (15.0f));
-    nameEditor.onReturnKey = [this] { save (nameEditor.getText()); };
+    nameEditor.onReturnKey = [this] { pressSave(); };
+    nameEditor.onTextChange = [this] { ask (ko (u8"프리셋 이름"), ko (u8"저장")); };      // another name: a new question
     nameEditor.onEscapeKey = [this] { cancel(); };
     addAndMakeVisible (nameEditor);
 
-    saveButton.setButtonText (ko (u8"저장"));
     cancelButton.setButtonText (ko (u8"취소"));
-    saveButton.onClick = [this] { save (nameEditor.getText()); };
+    saveButton.onClick = [this] { pressSave(); };
     cancelButton.onClick = [this] { cancel(); };
     addAndMakeVisible (saveButton);
     addAndMakeVisible (cancelButton);
+    ask (ko (u8"프리셋 이름"), ko (u8"저장"));
+}
+
+void SaveOverlay::ask (const juce::String& titleText, const juce::String& buttonText)
+{
+    askedFor = {};
+    title.setText (titleText, juce::dontSendNotification);
+    saveButton.setButtonText (buttonText);
+}
+
+void SaveOverlay::pressSave()
+{
+    const auto name = nameEditor.getText().trim();
+    if (name.isEmpty())
+        return;
+    switch (save (name, name == askedFor))
+    {
+        case Result::saved:       break;                      // (the owner closes the dialog)
+        case Result::factoryName: ask (ko (u8"기본 프리셋과 같은 이름은 쓸 수 없습니다"), ko (u8"저장")); break;
+        case Result::exists:
+            ask (ko (u8"같은 이름의 프리셋이 있습니다. 덮어쓸까요?"), ko (u8"덮어쓰기"));
+            askedFor = name;
+            break;
+        case Result::failed:      ask (ko (u8"저장하지 못했습니다. 이름이나 폴더 권한을 확인하세요"), ko (u8"저장")); break;
+    }
 }
 
 void SaveOverlay::paint (juce::Graphics& g)

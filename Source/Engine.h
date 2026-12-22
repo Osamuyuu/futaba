@@ -37,7 +37,8 @@ struct EngineParams
     double masterPan[2] {};                        // -1 .. +1
     double scale[2] { 1.0, 1.0 };
     bool bypass = false, eqBypass = false;
-    bool delta = false;                            // output minus the (delayed) input: only what the plug-in changes
+    bool delta = false;                            // only what the plug-in changes: output minus the (delayed) input, both as
+                                                   // they are heard (with the solo and the inverted phase)
     int soloBand = -1, soloBandSrc = TriBoth;
 };
 
@@ -80,7 +81,16 @@ public:
 
     /** Where to publish band levels for masking detection (null = nowhere). */
     void setPublishSlot (SharedSlot* s) noexcept { slot = s; }
-    void setPublishing (bool on) noexcept { publishing = on; }
+    void setPublishing (bool on) noexcept
+    {
+        if (on && ! publishing)         // the analyzers still hold the audio from when they last ran
+        {
+            anPre.reset();
+            anPost.reset();
+            anSc.reset();
+        }
+        publishing = on;
+    }
 
     // read by the editor
     std::atomic<float> peak[2] {}, rms[2] {};

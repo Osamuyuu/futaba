@@ -8,6 +8,8 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <string>
+#include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -17,13 +19,38 @@ using namespace fx;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
+#if JUCE_WINDOWS
+std::vector<std::string> toolArguments();     // tools/HostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    StringArray a;
+   #if JUCE_WINDOWS
+    for (const auto& s : toolArguments())
+        a.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        a.add (String::fromUTF8 (argv[i]));
+   #endif
+    return a;
+}
+
+static int picturesNotWritten = 0;
 static void savePng (Component& c, const File& f)
 {
     auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
     f.deleteFile();
     FileOutputStream os (f);
     PNGImageFormat png;
-    png.writeImageToStream (img, os);
+    const bool written = os.openedOk() && png.writeImageToStream (img, os);
+    os.flush();
+    if (! written || os.getStatus().failed())
+    {
+        ++picturesNotWritten;
+        say ("CANNOT WRITE " + f.getFullPathName());
+        return;
+    }
     say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
 }
 
@@ -76,11 +103,32 @@ static AudioBuffer<float> makePad (double sr, double seconds)
     return b;
 }
 
-int main (int argc, char* argv[])
+// counts the parameter gestures a wrapper would pass on to the host
+struct GestureLog : AudioProcessorParameter::Listener
+{
+    std::vector<int> begun, ended;
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int index, bool starting) override { (starting ? begun : ended).push_back (index); }
+};
+
+struct HostSide : AudioProcessorListener
+{
+    int stateChanged = 0;
+    void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { stateChanged += d.nonParameterStateChanged ? 1 : 0; }
+};
+
+int main (int mainArgc, char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
-    if (argc < 2) { say ("usage: UiShot out_prefix [settle ms]"); return 1; }
-    const String prefix (argv[1]);
+    const auto args = commandLine (mainArgc, mainArgv);
+    if (args.size() < 2) { say ("usage: UiShot out_prefix [settle ms]"); return 1; }
+    const String prefix (args[1]);
+
+    // menus open inside this component, which is on no screen: nothing is shown on the desktop of whoever runs this
+    Component stage;
+    stage.setSize (1240, 780);
+    menuParentForTesting() = &stage;
 
     say ("real settings file (not touched): " + ThemeManager::getSettingsFile().getFullPathName());
     say ("real preset folder (not touched): " + PresetManager::getUserDirectory().getFullPathName());
@@ -132,7 +180,7 @@ int main (int argc, char* argv[])
     };
     // how long the message loop runs after each action; "UiShot prefix 1" squeezes it to show that nothing
     // depends on timers having had time to fire (a slow or busy machine)
-    const int settleMs = argc > 2 ? jmax (1, String (argv[2]).getIntValue()) : 60;
+    const int settleMs = args.size() > 2 ? jmax (1, args[2].getIntValue()) : 60;
     auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (settleMs); view.runTimerNow(); };
     auto param = [&] (const String& id) { return procA->apvts.getParameter (id); };
     auto setP = [&] (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
@@ -165,10 +213,10 @@ int main (int argc, char* argv[])
     auto dragOn = [&] (Component& c, Point<float> a, Point<float> b, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier),
                        std::function<void()> during = nullptr)
     {
-        // the events go straight to the component; the editor's own mouse listener is called the way the
-        // real event would reach it
-        view.mouseDown (mk (c, a, a, 1, false, mods));
+        // the events go straight to the component, and to the editor's own mouse listener after that: JUCE's order
+        // (juce_Component.cpp, internalMouseDown / internalMouseUp)
         c.mouseDown (mk (c, a, a, 1, false, mods));
+        view.mouseDown (mk (c, a, a, 1, false, mods));
         for (int s = 1; s <= 8; ++s)
             c.mouseDrag (mk (c, a + (b - a) * ((float) s / 8.0f), a, 1, true, mods));
         if (during) during();
@@ -178,13 +226,23 @@ int main (int argc, char* argv[])
     };
     auto clickOn = [&] (Component& c, Point<float> a, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier))
     {
-        view.mouseDown (mk (c, a, a, 1, false, mods));
         c.mouseDown (mk (c, a, a, 1, false, mods));
+        view.mouseDown (mk (c, a, a, 1, false, mods));
         c.mouseUp (mk (c, a, a, 1, false, mods));
         view.mouseUp (mk (c, a, a, 1, false, mods));
         settle();
     };
     auto press = [&] (Button& b) { b.triggerClick(); settle(); };
+    // a click on a button with everything that belongs to it: the mouse listener begins an undo step, the click follows
+    auto clickButton = [&] (Button& b)
+    {
+        const Point<float> c0 (2.0f, 2.0f);
+        view.mouseDown (mk (b, c0, c0, 1, false, ModifierKeys (ModifierKeys::leftButtonModifier)));
+        b.triggerClick();
+        MessageManager::getInstance()->runDispatchLoopUntil (settleMs);
+        view.mouseUp (mk (b, c0, c0, 1, false, ModifierKeys (ModifierKeys::leftButtonModifier)));
+        settle();
+    };
     auto at = [&] (float hz, float db) { return Point<float> (plot.xForFreq (hz), plot.yForGain (db)); };
 
     // ================================================================ 1) first open
@@ -255,11 +313,18 @@ int main (int argc, char* argv[])
         check ("  gain untouched", get (bp (1, "gT")), 5.0f, 0.25f);
         check ("  Tonal Q untouched", get (bp (1, "qN")), 1.0f, 0.01f);
         MouseWheelDetails wheel;
-        wheel.deltaX = 0.0f; wheel.deltaY = 0.1f; wheel.isReversed = false; wheel.isSmooth = false; wheel.isInertial = false;
+        wheel.deltaX = 0.0f; wheel.deltaY = 0.5f * 120.0f / 256.0f; wheel.isReversed = false; wheel.isSmooth = false; wheel.isInertial = false;
         const float qn0 = get (bp (1, "qN"));
         plot.mouseWheelMove (mk (plot, plot.handlePos (1, kN), plot.handlePos (1, kN), 0, false, ModifierKeys()), wheel);
         settle();
-        check ("wheel up on the Tonal handle: Q x 1.15", get (bp (1, "qN")) / qn0, 1.15f, 0.01f);
+        check ("wheel up on the Tonal handle, one notch: Q x 1.15", get (bp (1, "qN")) / qn0, 1.15f, 0.01f);
+        // a touch pad sends the same movement as many small messages
+        wheel.deltaY = 0.5f * 12.0f / 256.0f; wheel.isSmooth = true;
+        const float qn1 = get (bp (1, "qN"));
+        for (int k = 0; k < 10; ++k)
+            plot.mouseWheelMove (mk (plot, plot.handlePos (1, kN), plot.handlePos (1, kN), 0, false, ModifierKeys()), wheel);
+        settle();
+        check ("ten messages of a tenth of a notch (touch pad): Q x 1.15 as well", get (bp (1, "qN")) / qn1, 1.15f, 0.01f);
     }
     {
         const float g0 = get (bp (1, "gT"));
@@ -313,6 +378,8 @@ int main (int argc, char* argv[])
         // a typed value and a menu choice are steps as well
         auto& f2 = view.bands.getColumn (1).gain->t;
         const float beforeType = get (bp (1, "gT"));
+        view.mouseDown (mk (f2, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 2, false, left));      // the double click that opens the text box
+        view.mouseUp (mk (f2, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 2, false, left));
         f2.commitText ("-9");
         view.undoButton.onClick();
         check ("typed value, Undo", get (bp (1, "gT")), beforeType, 0.001f);
@@ -397,7 +464,7 @@ int main (int argc, char* argv[])
         check ("  Q link grip: ratio 4:1 kept", get (bp (2, "qT")) / get (bp (2, "qN")), 4.0f, 0.02f);
         check1 ("  Q link grip: both rose", get (bp (2, "qT")) > 2.5f);
         auto& tf = col2.gain->t;
-        tf.mouseDown (mk (tf, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, withMods (ModifierKeys::altModifier)));
+        clickOn (tf, { 5.0f, 5.0f }, withMods (ModifierKeys::altModifier));
         check ("  Alt-click on a value: back to default", get (bp (2, "gT")), 0.0f, 0.001f);
         const float before = get (bp (2, "gN"));
         tf.mouseDown (mk (tf, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, left));
@@ -800,6 +867,10 @@ int main (int argc, char* argv[])
         view.master.gdMenuChosen (1);
 
         const int lat = procA->getLatencySamples();
+        runAudio (4.0);
+        settle();
+        const float rmsBefore = view.master.testRms (0);
+        check1 ("before Tracking Bypass: meters and Match read the audio", rmsBefore > -60.0f && view.master.matchButton.isEnabled());
         press (view.master.tracking);
         settle();
         check ("Tracking Bypass button: this instance reports latency", (float) procA->getLatencySamples(), 0.0f, 0.0f);
@@ -808,6 +879,8 @@ int main (int argc, char* argv[])
         {
             AudioBuffer<float> buf (2, block), ref (2, block);
             MidiBuffer midi;
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, 3584, block);
+            procB->processBlock (buf, midi);          // the 5 ms fade from the processed signal to the input
             for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, 4096, block);
             ref.makeCopyOf (buf);
             procB->processBlock (buf, midi);
@@ -818,6 +891,16 @@ int main (int argc, char* argv[])
             check ("  the other instance passes audio through untouched", diff, 0.0f, 0.0f);
         }
         check1 ("  latency label says so", view.latencyLabel.getText().contains ("Tracking Bypass"));
+        // audio goes on through the bypassed instance: nothing is processed, so nothing may be shown as if it were
+        {
+            const float outBefore = get (pid::outT);
+            runAudio (1.0);
+            settle();
+            check1 ("  with audio running: Match has nothing to compare, its button is off", ! view.master.matchButton.isEnabled() && view.master.matchButton.getButtonText() == "-");
+            view.master.matchButton.onClick();
+            check ("  ... and does nothing", get (pid::outT), outBefore, 0.0f);
+            check1 ("  ... the meters have fallen (" + String (view.master.testRms (0), 1) + " dB)", view.master.testRms (0) < rmsBefore - 10.0f);
+        }
         press (view.master.tracking);
         settle();
         check ("  again: latency back on this instance", (float) procA->getLatencySamples(), (float) lat, 0.0f);
@@ -1407,6 +1490,459 @@ int main (int argc, char* argv[])
         savePng (*em, File (prefix + "_mono.png"));
     }
 
+
+    // ================================================================ 1.1.1
+    say ("1.1.1:");
+    // ---------------------------------------------------------------- Undo holds what was done in the editor, sound settings only
+    {
+        procA->presets.load (0);
+        settle();
+        MemoryBlock clean;
+        procA->getStateInformation (clean);
+        procA->setStateInformation (clean.getData(), (int) clean.getSize());      // a loaded session has no history
+        view.runTimerNow();
+        check1 ("a loaded session: nothing to undo", ! view.undoButton.isEnabled() && ! view.redoButton.isEnabled());
+        setP (bp (3, "gT"), 6.0f);
+        settle();
+        check1 ("the host moves a parameter: still nothing to undo", ! view.undoButton.isEnabled());
+        setP (bp (3, "gT"), 0.0f);
+
+        clickOn (plot, at (1000.0f, 3.0f));
+        int nb = -1;
+        for (int b = 1; b <= 6 && nb < 0; ++b)
+            if (get (bp (b, "on")) > 0.5f) nb = b;
+        check1 ("  (a click switched a band on)", nb > 0);
+        if (nb > 0)
+        {
+            clickButton (view.master.delta);
+            clickButton (view.master.delta);
+            clickButton (view.master.bypass);
+            setP (bp (5, "gN"), -4.0f);                                             // automation meanwhile
+            check1 ("Delta on and off, Bypass on: no undo steps", get (pid::delta) < 0.5f && get (pid::bypass) > 0.5f);
+            view.undoButton.onClick();
+            check ("  Undo: the band is gone", get (bp (nb, "on")), 0.0f, 0.0f);
+            check1 ("  ... Delta still off, Bypass still on", get (pid::delta) < 0.5f && get (pid::bypass) > 0.5f);
+            check ("  ... what the host moved stays", get (bp (5, "gN")), -4.0f, 0.001f);
+            setP (bp (5, "gN"), -5.0f);
+            view.runTimerNow();
+            check1 ("  the host moves on: Redo still there", view.redoButton.isEnabled());
+            view.redoButton.onClick();
+            check ("  Redo: the band is back", get (bp (nb, "on")), 1.0f, 0.0f);
+            check1 ("  ... the switches and the host's value untouched", get (pid::bypass) > 0.5f && std::abs (get (bp (5, "gN")) + 5.0f) < 0.001f);
+            clickButton (view.master.bypass);
+            setP (bp (5, "gN"), 0.0f);
+
+            // another instance's Tracking Bypass is not this one's edit
+            dragOn (plot, plot.handlePos (nb, kT), plot.handlePos (nb, kT) + Point<float> (0.0f, -20.0f));
+            const float g1 = get (bp (nb, "gT"));
+            procB->setTrackingBypass (true);
+            settle();
+            dragOn (plot, plot.handlePos (nb, kT), plot.handlePos (nb, kT) + Point<float> (0.0f, 30.0f));
+            procB->setTrackingBypass (false);
+            settle();
+            view.undoButton.onClick();
+            settle();
+            check ("Tracking Bypass on and off from the other instance, Undo: the drag is taken back", get (bp (nb, "gT")), g1, 0.001f);
+            check1 ("  ... and the session is not bypassed again", ! Registry::get().isTrackingBypassed() && procB->getLatencySamples() > 0 && procA->getLatencySamples() > 0);
+
+            // a click in the graph is a step of its own (JUCE tells the graph before it tells the editor)
+            procA->presets.load (0);
+            settle();
+            clickButton (view.master.phase);
+            clickOn (plot, at (700.0f, 5.0f));
+            view.undoButton.onClick();
+            int on = 0;
+            for (int b = 0; b < kNumBands; ++b) on += get (bp (b, "on")) > 0.5f ? 1 : 0;
+            check1 ("Phase, then a click that makes a band, Undo: only the band goes", on == 0 && get (pid::phase) > 0.5f);
+            view.undoButton.onClick();
+            check ("  Undo again: Phase off", get (pid::phase), 0.0f, 0.0f);
+            dragOn (plot, at (700.0f, 5.0f), at (900.0f, -3.0f));
+            on = 0;
+            for (int b = 0; b < kNumBands; ++b) on += get (bp (b, "on")) > 0.5f ? 1 : 0;
+            view.undoButton.onClick();
+            int left2 = 0;
+            for (int b = 0; b < kNumBands; ++b) left2 += get (bp (b, "on")) > 0.5f ? 1 : 0;
+            check1 ("a band made and dragged in one go: one Undo takes it away", on == 1 && left2 == 0);
+
+            // the same for a reset with Alt-click
+            clickButton (view.master.phase);
+            setP (bp (2, "gT"), 5.0f); setP (bp (2, "gN"), 2.0f);
+            auto& pair = *view.bands.getColumn (2).gain;
+            const auto grip = pair.getGripBounds().getCentre().toFloat();
+            clickOn (pair, grip, withMods (ModifierKeys::altModifier));
+            check ("Alt-click on the link grip: both at their default", std::abs (get (bp (2, "gT"))) + std::abs (get (bp (2, "gN"))), 0.0f, 0.001f);
+            view.undoButton.onClick();
+            check1 ("  Undo: both back, Phase (the step before) still on",
+                    std::abs (get (bp (2, "gT")) - 5.0f) < 0.001f && std::abs (get (bp (2, "gN")) - 2.0f) < 0.001f && get (pid::phase) > 0.5f);
+            view.undoButton.onClick();
+            check ("  Undo again: Phase off", get (pid::phase), 0.0f, 0.0f);
+
+            // a preset is one step, and sends nothing for what it does not change
+            GestureLog log;
+            for (auto* p : procA->getParameters()) p->addListener (&log);
+            view.mouseDown (mk (view.presetBox, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 1, false, left));
+            const float gBefore = get (bp (2, "gT"));
+            procA->presets.load (1);
+            const auto first = log.begun.size();
+            check1 ("loading a preset: only the parameters it changes are touched (" + String ((int) first) + " of " + String (procA->getParameters().size()) + ")",
+                    first >= 5 && first <= 20 && log.begun.size() == log.ended.size());
+            procA->presets.load (1);
+            check ("  the same preset again: nothing", (float) (log.begun.size() - first), 0.0f, 0.0f);
+            for (auto* p : procA->getParameters()) p->removeListener (&log);
+            view.undoButton.onClick();
+            check1 ("  one Undo takes the preset back", std::abs (get (bp (2, "gT")) - gBefore) < 0.001f && get (bp (1, "on")) < 0.5f && roundToInt (get (pid::source)) == 0);
+        }
+        procA->presets.load (0);
+        setP (pid::phase, 0.0f);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- A and B: a history each, and the host is told
+    {
+        HostSide host;
+        MemoryBlock clean;
+        procA->getStateInformation (clean);
+        procA->setStateInformation (clean.getData(), (int) clean.getSize());
+        procA->addListener (&host);
+        auto& field = view.bands.getColumn (3).gain->t;
+        auto type = [&] (const String& v)
+        {
+            view.mouseDown (mk (field, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 2, false, left));
+            view.mouseUp (mk (field, { 5.0f, 5.0f }, { 5.0f, 5.0f }, 2, false, left));
+            field.commitText (v);
+        };
+        const int slot0 = procA->getActiveSlot();
+        auto& here = slot0 == 0 ? view.aButton : view.bButton;
+        auto& other = slot0 == 0 ? view.bButton : view.aButton;
+        type ("4");
+        type ("7");
+        int told = host.stateChanged;
+        clickButton (view.copyButton);
+        check1 ("Copy: the host is told that what is saved has changed", host.stateChanged > told);
+        told = host.stateChanged;
+        clickButton (other);
+        check1 ("A/B switch: the host is told", host.stateChanged > told);
+        check1 ("  the other slot has no history yet", ! view.undoButton.isEnabled());
+        type ("-2");
+        clickButton (here);
+        check ("back: this slot's value", get (bp (3, "gT")), 7.0f, 0.001f);
+        check1 ("  its history is still there", view.undoButton.isEnabled());
+        view.undoButton.onClick();
+        check ("  Undo takes back the edit made before the comparison", get (bp (3, "gT")), 4.0f, 0.001f);
+        view.redoButton.onClick();
+        clickButton (other);
+        check ("  the other slot kept its own edit", get (bp (3, "gT")), -2.0f, 0.001f);
+        view.undoButton.onClick();
+        check ("  and undoes that one", get (bp (3, "gT")), 7.0f, 0.001f);
+        view.redoButton.onClick();
+        std::vector<float> v0, v1;
+        for (auto* p : procA->getParameters()) v0.push_back (p->getValue());
+        clickButton (here);
+        clickButton (other);
+        for (auto* p : procA->getParameters()) v1.push_back (p->getValue());
+        check1 ("there and back again: every parameter bit for bit where it was", v0 == v1);
+        clickButton (here);
+        procA->removeListener (&host);
+        procA->presets.load (0);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- a modifier pressed or let go in the middle of a drag
+    {
+        setP (bp (2, "on"), 1.0f); setP (bp (2, "type"), (float) Peak); setP (bp (2, "freq"), 1000.0f);
+        setP (bp (2, "gT"), 0.0f); setP (bp (2, "gN"), 0.0f); setP (bp (2, "qT"), 1.0f); setP (bp (2, "qN"), 1.0f);
+        settle();
+        const auto ctrl = withMods (ModifierKeys::commandModifier), shift = withMods (ModifierKeys::shiftModifier);
+        auto& tf = view.bands.getColumn (2).gain->t;
+        const Point<float> p0 (5.0f, 5.0f);
+        auto dragTo = [&] (Component& c, Point<float> from, float up, ModifierKeys m) { c.mouseDrag (mk (c, from + Point<float> (0.0f, -up), from, 1, true, m)); };
+        tf.mouseDown (mk (tf, p0, p0, 1, false, ctrl));
+        dragTo (tf, p0, 75.0f, ctrl);
+        check ("value field, Ctrl-drag 75 px: +3 dB", get (bp (2, "gT")), 3.0f, 0.02f);
+        dragTo (tf, p0, 75.0f, left);
+        check ("  Ctrl let go, mouse not moved: stays (+20 dB before)", get (bp (2, "gT")), 3.0f, 0.02f);
+        dragTo (tf, p0, 86.0f, left);
+        check ("  11 px more without Ctrl: +3 dB", get (bp (2, "gT")), 6.0f, 0.02f);
+        dragTo (tf, p0, 86.0f, ctrl);
+        check ("  Ctrl pressed again: stays", get (bp (2, "gT")), 6.0f, 0.02f);
+        tf.mouseUp (mk (tf, p0 + Point<float> (0.0f, -86.0f), p0, 1, true, ctrl));
+
+        auto& pair = *view.bands.getColumn (2).gain;
+        const auto g0 = pair.getGripBounds().getCentre().toFloat();
+        setP (bp (2, "gT"), 0.0f); setP (bp (2, "gN"), -4.0f);
+        pair.mouseDown (mk (pair, g0, g0, 1, false, ctrl));
+        dragTo (pair, g0, 75.0f, ctrl);
+        dragTo (pair, g0, 75.0f, left);
+        check ("link grip, Ctrl-drag 75 px, Ctrl let go: Transient +3 dB", get (bp (2, "gT")), 3.0f, 0.02f);
+        check ("  Tonal too", get (bp (2, "gN")), -1.0f, 0.02f);
+        pair.mouseUp (mk (pair, g0 + Point<float> (0.0f, -75.0f), g0, 1, true, left));
+
+        setP (bp (2, "gT"), 0.0f); setP (bp (2, "gN"), 0.0f);
+        settle();
+        const auto h = plot.handlePos (2, kT);
+        const float px = plot.yForGain (0.0f) - plot.yForGain (5.0f);                // 5 dB in pixels
+        plot.mouseDown (mk (plot, h, h, 1, false, ctrl));
+        dragTo (plot, h, px, ctrl);
+        check ("graph, Ctrl-drag by 5 dB worth of pixels: 1 dB", get (bp (2, "gT")), 1.0f, 0.05f);
+        dragTo (plot, h, px, left);
+        check ("  Ctrl let go: stays (5 dB before)", get (bp (2, "gT")), 1.0f, 0.05f);
+        dragTo (plot, h, px, shift);
+        check ("  Shift pressed: gain stays", get (bp (2, "gT")), 1.0f, 0.05f);
+        check ("  ... and Q does not jump", get (bp (2, "qT")), 1.0f, 0.02f);
+        dragTo (plot, h, px + 50.0f, shift);
+        check ("  50 px up with Shift: Q doubles", get (bp (2, "qT")), 2.0f, 0.05f);
+        dragTo (plot, h, px + 50.0f, left);
+        check ("  Shift let go: gain and Q stay", get (bp (2, "gT")) * 10.0f + get (bp (2, "qT")), 12.0f, 0.5f);
+        plot.mouseUp (mk (plot, h + Point<float> (0.0f, -px - 50.0f), h, 1, true, left));
+        settle();
+    }
+
+    // ---------------------------------------------------------------- what a drag in the graph tells the host
+    {
+        setP (bp (2, "gT"), 0.0f); setP (bp (2, "gN"), 0.0f);
+        settle();
+        const auto h = plot.handlePos (2, kT);
+        const float dx0 = h.x - plot.xForFreq (get (bp (2, "freq")));
+        GestureLog log;
+        for (auto* p : procA->getParameters()) p->addListener (&log);
+        clickOn (plot, h);
+        check1 ("a click on a handle that does not move it: no gesture", log.begun.empty() && log.ended.empty());
+        dragOn (plot, h, h + Point<float> (0.0f, -20.0f));
+        auto has = [&] (const std::vector<int>& v, const String& id) { return std::count (v.begin(), v.end(), param (id)->getParameterIndex()) == 1; };
+        check1 ("a handle dragged straight up: a gesture for the two gains and for nothing else (" + String ((int) log.begun.size()) + ")",
+                log.begun.size() == 2 && log.ended.size() == 2 && has (log.begun, bp (2, "gT")) && has (log.ended, bp (2, "gN")) && std::abs (dx0) < 2.0f);
+        log.begun.clear(); log.ended.clear();
+        {
+            const auto h2 = plot.handlePos (2, kT);
+            plot.mouseDown (mk (plot, h2, h2, 1, false, left));
+            plot.mouseDrag (mk (plot, h2 + Point<float> (15.0f, 10.0f), h2, 1, true, left));
+            check1 ("dragged sideways as well: frequency and both gains", log.begun.size() == 3 && log.ended.empty());
+            plot.mouseUp (mk (plot, h2 + Point<float> (15.0f, 10.0f), h2, 1, true, left));
+            check1 ("  all closed at the end", log.ended.size() == 3);
+        }
+        for (auto* p : procA->getParameters()) p->removeListener (&log);
+        procA->presets.load (0);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- the keyboard
+    {
+        std::function<int (Component&)> wanting = [&] (Component& c)
+        {
+            int n = (dynamic_cast<Button*> (&c) != nullptr || dynamic_cast<ComboBox*> (&c) != nullptr) && c.getWantsKeyboardFocus() ? 1 : 0;
+            for (auto* ch : c.getChildren()) n += wanting (*ch);
+            return n;
+        };
+        check ("buttons and lists that take the keyboard", (float) wanting (view), 0.0f, 0.0f);
+        check1 ("  the view itself does (and leaves every key to the DAW)", view.getWantsKeyboardFocus());
+        // a click elsewhere ends typing, also in the same panel, where nothing takes the keyboard away from the text box
+        auto& col = view.bands.getColumn (3);
+        auto& f = *col.freqField;
+        setP (bp (3, "freq"), 1000.0f);
+        f.showEditor();
+        check1 ("a value's text box is open", f.isEditing());
+        if (auto* te = f.getEditor()) te->setText ("2k", false);
+        view.mouseDown (mk (*f.getEditor(), { 2.0f, 2.0f }, { 2.0f, 2.0f }, 1, false, left));
+        check1 ("  a click inside it leaves it open", f.isEditing());
+        view.mouseDown (mk (col.slopeButton, { 2.0f, 2.0f }, { 2.0f, 2.0f }, 1, false, left));
+        check1 ("  a click on a button beside it closes it", ! f.isEditing());
+        check ("  ... and takes the value", get (bp (3, "freq")), 2000.0f, 2.0f);
+        view.mouseUp (mk (col.slopeButton, { 2.0f, 2.0f }, { 2.0f, 2.0f }, 1, false, left));
+        // opened and left as it was: nothing is set (the text shows fewer digits than the value has)
+        auto& gf = col.gain->t;
+        setP (bp (3, "gT"), 3.04f);
+        view.mouseDown (mk (gf, { 2.0f, 2.0f }, { 2.0f, 2.0f }, 2, false, left));
+        GestureLog log;
+        param (bp (3, "gT"))->addListener (&log);
+        gf.showEditor();
+        view.mouseDown (mk (col.slopeButton, { 2.0f, 2.0f }, { 2.0f, 2.0f }, 1, false, left));
+        check1 ("a text box opened and left: the value keeps its digits, no edit", std::abs (get (bp (3, "gT")) - 3.04f) < 0.0005f && log.begun.empty());
+        param (bp (3, "gT"))->removeListener (&log);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- typed values
+    {
+        auto typed = [&] (const String& id, const String& t) { auto* p = param (id); return p->convertFrom0to1 (p->getValueForText (t)); };
+        auto shown = [&] (const String& id, float v) { auto* p = param (id); return p->getText (p->convertTo0to1 (v), 64); };
+        setP (bp (3, "thT"), -30.0f);
+        for (const auto* t : { "abc", "", "-", "dB" })
+            check (String ("Thresh at -30 dB, \"") + t + "\" typed: stays", typed (bp (3, "thT"), t), -30.0f, 0.001f);
+        setP (bp (3, "rlT"), 200.0f);
+        check ("Release \"3\" is the shortest time, not Auto", typed (bp (3, "rlT"), "3"), 5.0f, 0.01f);
+        check ("Release \"0\" is Auto", typed (bp (3, "rlT"), "0"), 0.0f, 0.0f);
+        check ("Release \"auto\" too", typed (bp (3, "rlT"), "auto"), 0.0f, 0.0f);
+        check ("Release \"x\": stays", typed (bp (3, "rlT"), "x"), 200.0f, 0.1f);
+        check ("Attack \"0.3\" is the shortest time", typed (bp (3, "atT"), "0.3"), 0.5f, 0.001f);
+        check ("Pan \"c\" is the centre", (setP (bp (3, "pT"), 40.0f), typed (bp (3, "pT"), "c")), 0.0f, 0.001f);
+        check ("Range \"-\" is off", (setP (bp (3, "rT"), -6.0f), typed (bp (3, "rT"), "-")), 0.0f, 0.001f);
+        check ("Gain \"-3,5\" (decimal comma)", typed (bp (3, "gT"), "-3,5"), -3.5f, 0.001f);
+        check ("Freq \"1,000\" (thousands)", typed (bp (3, "freq"), "1,000"), 1000.0f, 0.5f);
+        check ("Freq \"2,5k\"", typed (bp (3, "freq"), "2,5k"), 2500.0f, 1.0f);
+        // the unit letters with the Korean input mode left on: the Hangul on the same keys
+        auto u = [] (const char* s) { return String::fromUTF8 (s); };
+        check ("Freq 2.5k typed with Korean input", typed (bp (3, "freq"), u ("2.5\xe3\x85\x8f")), 2500.0f, 1.0f);
+        check ("Release 1.5 s with Korean input", typed (bp (3, "rlT"), u ("1.5 \xe3\x84\xb4")), 1500.0f, 1.0f);
+        check ("Release 25 ms with Korean input", typed (bp (3, "rlT"), u ("25 \xe3\x85\xa1\xe3\x84\xb4")), 25.0f, 0.1f);
+        check ("Release auto with Korean input (two syllables)", typed (bp (3, "rlT"), u ("\xeb\xa9\xb0\xec\x83\x88")), 0.0f, 0.0f);
+        check ("Pan L50 with Korean input", typed (bp (3, "pT"), u ("\xe3\x85\xa3" "50")), -50.0f, 0.1f);
+        check ("Pan R50 with Korean input", typed (bp (3, "pT"), u ("\xe3\x84\xb1" "50")), 50.0f, 0.1f);
+        check ("full-width digits", typed (bp (3, "gT"), u ("\xef\xbc\x8d\xef\xbc\x94")), -4.0f, 0.001f);
+        auto text = [&] (const String& what, const String& got, const String& want2) { check1 (what + ": \"" + got + "\"", got == want2); };
+        text ("Release 13.6921 ms reads", shown (bp (3, "rlT"), 13.6921f), "14 ms");
+        text ("Release 243.484 ms reads", shown (bp (3, "rlT"), 243.484f), "243 ms");
+        text ("Attack 1.234 ms reads", shown (bp (3, "atT"), 1.234f), "1.2 ms");
+        text ("Release 999.8 ms reads", shown (bp (3, "rlT"), 999.8f), "1.00 s");
+        text ("Gain -0.03 dB reads", shown (bp (3, "gT"), -0.03f), "0.0 dB");
+        int twice = 0;
+        for (auto* p : procA->getParameters())
+            if (p->getLabel().isNotEmpty() && p->getText (0.5f, 64).trimEnd().endsWith (p->getLabel()))
+                ++twice;
+        check ("parameters that report their unit twice (text and label)", (float) twice, 0.0f, 0.0f);
+        procA->presets.load (0);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- menus in the theme's look
+    {
+        auto menuIn = [&]() -> Component*
+        {
+            for (auto* c : stage.getChildren())
+                if (c->getName() == "menu") return c;
+            return nullptr;
+        };
+        auto& c2 = view.bands.getColumn (2);
+        setP (bp (2, "on"), 1.0f);
+        settle();
+        struct Opener { const char* name; std::function<void()> open; };
+        const Opener openers[] = {
+            { "Save", [&] { view.saveButton.onClick(); } }, { "Analyzer", [&] { view.analyzerMenu.onClick(); } }, { "Zoom", [&] { view.zoomMenu.onClick(); } },
+            { "Settings", [&] { view.gearButton.onClick(); } }, { "Source", [&] { view.sourceButton.clicked(); } }, { "Band solo", [&] { c2.soloButton.onClick(); } },
+            { "Band dynamics", [&] { c2.dynButton.onClick(); } }, { "Global Dynamics", [&] { view.master.gdButton.onClick(); } },
+            { "Masking reference", [&] { static_cast<TextButton&> (plot.getMaskRefButton()).onClick(); } },
+            { "Band (right click)", [&] { const auto h = plot.handlePos (2, kT); plot.mouseDown (mk (plot, h, h, 1, false, ModifierKeys (ModifierKeys::rightButtonModifier))); } } };
+        int opened = 0, themed = 0;
+        String bad;
+        for (auto& o : openers)
+        {
+            o.open();
+            if (auto* m = menuIn())
+            {
+                ++opened;
+                if (sameColour (m->findColour (PopupMenu::backgroundColourId), pal().popupBg)) ++themed;
+                else bad << " " << o.name;
+            }
+            else bad << " (" << o.name << " did not open)";
+            PopupMenu::dismissAllActiveMenus();
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+        }
+        check ("pop-up menus opened", (float) opened, 10.0f, 0.0f);
+        check1 ("  in the theme's colours" + bad, themed == 10);
+        String last;
+        bool off = false;
+        const auto sm = view.createSettingsMenu();
+        for (PopupMenu::MenuItemIterator it (sm, true); it.next();) { last = it.getItem().text; off = ! it.getItem().isEnabled; }
+        check1 ("settings menu: the last line is the version, not to be chosen (" + last + ")", last == "Futaba " JucePlugin_VersionString && off);
+        procA->presets.load (0);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- Save as: a taken name is asked about once
+    {
+        const auto file = PresetManager::getUserDirectory().getChildFile ("Taken.xml");
+        setP (bp (3, "gT"), 1.0f);
+        check1 ("(a preset named Taken is there)", procA->presets.saveUser ("Taken") && file.existsAsFile());
+        const auto before = file.loadFileAsString();
+        procA->presets.load (0);
+        setP (bp (3, "gT"), 2.0f);
+        view.saveMenuChosen (2);
+        auto* o = view.getSaveOverlay();
+        check1 ("Save as opens the name dialog", o != nullptr);
+        if (o != nullptr)
+        {
+            const auto title0 = o->getTitle();
+            o->getNameEditor().setText ("taken", true);
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+            o->pressSave();
+            check1 ("  a taken name: asked, nothing written", file.loadFileAsString() == before && o->getTitle() != title0 && o->getButtonText() == ko (u8"덮어쓰기"));
+            o->getNameEditor().setText ("None", true);
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+            check1 ("  another name typed: the question is gone", o->getTitle() == title0 && o->getButtonText() == ko (u8"저장"));
+            o->pressSave();
+            check1 ("  a factory preset's name: refused", o->getTitle() != title0 && ! PresetManager::getUserDirectory().getChildFile ("None.xml").existsAsFile());
+            o->getNameEditor().setText ("taken", true);
+            MessageManager::getInstance()->runDispatchLoopUntil (20);
+            o->pressSave();
+            o->pressSave();
+            settle();
+            check1 ("  asked and pressed again: written, the dialog is closed", file.loadFileAsString() != before && view.getSaveOverlay() == nullptr);
+        }
+        procA->presets.load (0);
+        settle();
+    }
+
+    // ---------------------------------------------------------------- Masking analyses only while an editor can show it
+    {
+        auto p = std::make_unique<FxAudioProcessor>();
+        p->apvts.getParameter (pid::maskOn)->setValueNotifyingHost (1.0f);
+        setP (pid::maskOn, 0.0f);
+        check1 ("Masking on in an instance without an editor: nobody analyses", ! Registry::get().anyMaskingOn());
+        {
+            std::unique_ptr<AudioProcessorEditor> e (p->createEditor());
+            check1 ("  its editor opens: now they do", Registry::get().anyMaskingOn());
+        }
+        check1 ("  closed again: no more", ! Registry::get().anyMaskingOn());
+    }
+
+    // ---------------------------------------------------------------- a window opened after loud audio
+    {
+        auto p = std::make_unique<FxAudioProcessor>();
+        p->setPlayConfigDetails (2, 2, sr, block);
+        p->prepareToPlay (sr, block);
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer midi;
+        for (int k = 0; k < 40; ++k)
+        {
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, sigA, c, k * block, block);
+            p->processBlock (buf, midi);
+        }
+        check1 ("(peaks were gathered with no window open)", p->engine.peak[0].load() > 0.01f);
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditor());
+        auto& v = dynamic_cast<FxAudioProcessorEditor*> (e.get())->getView();
+        v.runTimerNow();
+        check1 ("  a window opened now shows none of them (" + String (v.master.testPeak (0), 1) + " dB)", v.master.testPeak (0) < -90.0f);
+    }
+
+    // ---------------------------------------------------------------- more instances than masking detection has places for
+    {
+        std::vector<std::unique_ptr<FxAudioProcessor>> many;
+        for (int k = 0; k < 34; ++k)
+        {
+            many.push_back (std::make_unique<FxAudioProcessor>());
+            many.back()->setPlayConfigDetails (2, 2, sr, block);
+            many.back()->prepareToPlay (sr, block);
+        }
+        auto& last = *many.back();
+        auto wrong = [&] (int want2) { int n = 0; for (auto& p : many) n += p->getLatencySamples() == want2 ? 0 : 1; return (float) n; };
+        check1 ("36 instances: the last one has no place in masking detection, but a name (" + last.getDisplayName() + ")",
+                last.getSlotIndex() < 0 && last.getDisplayName() != "Futaba 0");
+        procA->setTrackingBypass (true);
+        MessageManager::getInstance()->runDispatchLoopUntil (20);
+        check ("  Tracking Bypass on: instances that do not report latency 0", wrong (0), 0.0f, 0.0f);
+        last.setTrackingBypass (false);
+        MessageManager::getInstance()->runDispatchLoopUntil (20);
+        check ("  switched off from the last one: instances that do not report their latency", wrong (3584), 0.0f, 0.0f);
+        last.apvts.getParameter (pid::maskOn)->setValueNotifyingHost (1.0f);
+        std::unique_ptr<AudioProcessorEditor> e (last.createEditor());
+        auto& v = dynamic_cast<FxAudioProcessorEditor*> (e.get())->getView();
+        v.runTimerNow();
+        check1 ("  its Masking strip says that it is not available here", v.plot.getMaskFullLabel().isVisible() && ! v.plot.getMaskRefButton().isVisible());
+        press (v.master.tracking);
+        check1 ("  its Tracking Bypass button works both ways", Registry::get().isTrackingBypassed() && procA->getLatencySamples() == 0);
+        press (v.master.tracking);
+        check1 ("  ... and off", ! Registry::get().isTrackingBypassed() && procA->getLatencySamples() == 3584);
+    }
+
     edOwner.reset();
     procA.reset();
     procB.reset();
@@ -1428,6 +1964,8 @@ int main (int argc, char* argv[])
                     && q->apvts.getParameter (pid::trkbyp)->getValue() < 0.5f);
     }
 
+    check ("pictures that could not be written", (float) picturesNotWritten, 0.0f, 0.0f);
+    check ("windows on the desktop at the end", (float) Desktop::getInstance().getNumComponents(), 0.0f, 0.0f);
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));

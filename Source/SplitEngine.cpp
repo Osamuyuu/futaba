@@ -201,7 +201,9 @@ void SplitEngine::frame() noexcept
         if (hMed > 0.0f)
         {
             const float r = std::pow (pMed / hMed, expo);
-            mt = r / (1.0f + r);
+            // (a loud frame after a level near the float floor, an EQ's dying tail for instance: r overflows to infinity,
+            // and inf / inf would leave a NaN in the mask for good)
+            mt = r < 1.0e30f ? r / (1.0f + r) : 1.0f;
         }
         // smoothing: slows the decision both ways; decay: holds Transient regions open
         maskS[(size_t) k] += (mt - maskS[(size_t) k]) * smoothCoef;

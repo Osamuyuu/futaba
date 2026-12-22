@@ -73,20 +73,19 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     pGdR[0] = proc.apvts.getParameter (pid::gd ("r", kT));
     pGdR[1] = proc.apvts.getParameter (pid::gd ("r", kN));
     pMpMode = proc.apvts.getParameter (pid::mpmode);
-    pTrk = proc.apvts.getParameter (pid::trkbyp);
 
     soloT.onClick = [this] { setPlainGesture (pSolo, juce::roundToInt (plainValue (pSolo)) == 1 ? 0.0f : 1.0f); };
     soloN.onClick = [this] { setPlainGesture (pSolo, juce::roundToInt (plainValue (pSolo)) == 2 ? 0.0f : 2.0f); };
     gdButton.onClick = [this]
     {
         juce::Component::SafePointer<MasterPanel> safe (this);
-        createGdMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gdButton),
-                                      [safe] (int r) { if (safe != nullptr) safe->gdMenuChosen (r); });
+        showMenu (createGdMenu(), gdButton, [safe] (int r) { if (safe != nullptr) safe->gdMenuChosen (r); });
     };
     gdPopout.setButtonText (juce::String::fromUTF8 (u8"«"));
     gdPopout.onClick = [this] { if (onGdPopout) onGdPopout(); };
     panModeButton.onClick = [this] { setPlainGesture (pMpMode, plainValue (pMpMode) > 0.5f ? 0.0f : 1.0f); };
-    tracking.onClick = [this] { proc.setTrackingBypass (pTrk->getValue() < 0.5f); };
+    // (the switch belongs to the whole process: what counts is where it is, not what this instance's parameter says)
+    tracking.onClick = [this] { proc.setTrackingBypass (! Registry::get().isTrackingBypassed()); };
     matchButton.setButtonText ("-");
     matchButton.onClick = [this] { proc.applyLevelMatch(); };
     // moving Range off "-" switches the global dynamics on
@@ -104,7 +103,7 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     setHint (gdPopout, ko (u8"Global Dynamics 상세(Pre/Post, Key, Thresh, Knee, Ratio, Attack, Release) 열기·닫기"));
     setHint (panModeButton, ko (u8"PAN ↔ M/S 전환 — PAN: 스트림 전체의 좌우 밸런스 / M/S: 스트림 전체의 스테레오 폭 (스테레오 트랙에서만)"));
     setHint (phase, ko (u8"Phase Invert — 출력 위상 반전"));
-    setHint (delta, ko (u8"Delta — 이 플러그인이 바꾼 소리만 듣기 (출력 − 원음). 아무것도 안 건드렸으면 무음. 확인 후 꼭 다시 끄세요"));
+    setHint (delta, ko (u8"Delta — 이 플러그인이 바꾼 소리만 듣기 (출력 − 원음). Phase·Solo 중에도 바뀐 부분만. 확인 후 꼭 끄세요"));
     setHint (matchButton, ko (u8"Match — 표시 값 = EQ 전후 음량 차이(최근 약 3초 평균). 누르면 Output T·Tn을 그만큼 반대로 옮겨 전후 음량을 맞춥니다"));
     setHint (bypass, ko (u8"Plug-in Bypass — 전체 바이패스 (레이턴시는 유지되어 켜고 꺼도 타이밍이 밀리지 않음)"));
     setHint (eqBypass, ko (u8"EQ Bypass — 밴드만 끄고 마스터(출력·글로벌 다이내믹스·팬)는 유지"));
@@ -117,6 +116,11 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     for (auto* c : std::initializer_list<juce::Component*> { &soloT, &soloN, &gdButton, &gdPopout, &panModeButton, &output, &range, &pan, &scale,
                                                               &phase, &delta, &bypass, &eqBypass, &tracking, &matchButton })
         addAndMakeVisible (*c);
+
+    // peaks gathered while no window was open are not "now": the meters start from here (the clip lamps stay lit until
+    // they are clicked, also over a closed window)
+    for (auto& p2 : proc.engine.peak)
+        p2.store (0.0f);
 }
 
 juce::PopupMenu MasterPanel::createGdMenu() const
@@ -190,7 +194,7 @@ void MasterPanel::refresh()
     panModeButton.setEnabled (stereo);
     pan.setEnabled (stereo);
     pan.setDimmed (! stereo);
-    const bool trk = pTrk->getValue() > 0.5f;
+    const bool trk = Registry::get().isTrackingBypassed();
     tracking.setColour (juce::TextButton::buttonColourId, trk ? p.bypassOn : p.field);
     tracking.setColour (juce::TextButton::textColourOffId, trk ? (p.light ? p.buttonOnText : juce::Colours::white) : p.text);
     bypass.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);

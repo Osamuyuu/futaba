@@ -246,7 +246,7 @@ void Engine::setParams (const EngineParams& np) noexcept
     mute[kN].tgt = mu[kN];
     phaseG.tgt = p.phase ? -1.0 : 1.0;
     bypassMix.tgt = p.bypass ? 1.0 : 0.0;
-    deltaMix.tgt = p.delta ? 1.0 : 0.0;
+    deltaMix.tgt = p.delta && p.soloBand < 0 ? 1.0 : 0.0;      // a soloed band is heard as it is
 }
 
 const double* const* Engine::keySignal (int key, int s) const noexcept
@@ -582,10 +582,11 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
 
         for (int i = off; i < off + len; ++i)
         {
-            double out[2] = { 0.0, 0.0 };
+            double out[2] = { 0.0, 0.0 }, untouched[2] = { 0.0, 0.0 };
             for (int s = 0; s < 2; ++s)
             {
                 double* const* sg = s == kT ? tP : nP;
+                double* const* raw = s == kT ? rawTP : rawNP;
                 for (int k = 0; k < 4; ++k)
                     m0[s][k] += md[s][k];
                 mu0[s] += mud[s];
@@ -593,13 +594,16 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
                 const double ol = m0[s][0] * l + m0[s][1] * r;
                 sg[0][i] = ol;
                 out[0] += ol * mu0[s];
+                untouched[0] += raw[0][i] * mu0[s];
                 if (nCh > 1)
                 {
                     const double orr = m0[s][2] * l + m0[s][3] * r;
                     sg[1][i] = orr;
                     out[1] += orr * mu0[s];
+                    untouched[1] += raw[1][i] * mu0[s];
                 }
             }
+            const bool bothStreams = mu0[0] == 1.0 && mu0[1] == 1.0;
             so += sod; ph += phd; by += byd; de += ded;
             for (int c = 0; c < nCh; ++c)
             {
@@ -611,7 +615,9 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
                 const double ki = kIn[1].tick (kIn[0].tick (dry, c), c), ko = kOut[1].tick (kOut[0].tick (w, c), c);
                 sqIn += ki * ki;
                 sqOut += ko * ko;
-                w -= de * dry;                           // Delta: what is left is the change the plug-in makes
+                // Delta: what is left is the change the plug-in makes. What is taken away is the input as it would be
+                // heard now: with its phase inverted like the output, and only the stream that is soloed.
+                w -= de * ph * (bothStreams ? dry : untouched[c]);
                 io[c][i] = w + by * (dry - w);
             }
         }

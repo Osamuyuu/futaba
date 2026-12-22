@@ -38,8 +38,7 @@ MainView::MainView (FxAudioProcessor& p)
     saveButton.onClick = [this]
     {
         juce::Component::SafePointer<MainView> safe (this);
-        createSaveMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&saveButton),
-                                        [safe] (int r) { if (safe != nullptr) safe->saveMenuChosen (r); });
+        showMenu (createSaveMenu(), saveButton, [safe] (int r) { if (safe != nullptr) safe->saveMenuChosen (r); });
     };
     undoButton.onClick = [this] { proc.undo(); };
     redoButton.onClick = [this] { proc.redo(); };
@@ -51,28 +50,25 @@ MainView::MainView (FxAudioProcessor& p)
     analyzerMenu.onClick = [this]
     {
         juce::Component::SafePointer<MainView> safe (this);
-        createAnalyzerMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&analyzerMenu),
-                                            [safe] (int r) { if (safe != nullptr) safe->analyzerMenuChosen (r); });
+        showMenu (createAnalyzerMenu(), analyzerMenu, [safe] (int r) { if (safe != nullptr) safe->analyzerMenuChosen (r); });
     };
     zoomButton.onClick = [this] { plot.fitZoom(); };
     zoomMenu.onClick = [this]
     {
         juce::Component::SafePointer<MainView> safe (this);
-        createZoomMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zoomMenu),
-                                        [safe] (int r) { if (safe != nullptr) safe->zoomMenuChosen (r); });
+        showMenu (createZoomMenu(), zoomMenu, [safe] (int r) { if (safe != nullptr) safe->zoomMenuChosen (r); });
     };
     gearButton.onClick = [this]
     {
         juce::Component::SafePointer<MainView> safe (this);
-        createSettingsMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton),
-                                            [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
+        showMenu (createSettingsMenu(), gearButton, [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
     };
 
     setHint (presetBox, ko (u8"프리셋 — 위쪽은 기본(Factory), 구분선 아래는 내가 저장한 프리셋"));
     setHint (prevButton, ko (u8"이전 프리셋"));
     setHint (nextButton, ko (u8"다음 프리셋"));
     setHint (saveButton, ko (u8"Save — 저장 / 다른 이름으로 저장 / 파일로 저장 / 파일에서 불러오기 / 가져오기(Import)"));
-    setHint (undoButton, ko (u8"Undo — 마지막 변경 되돌리기"));
+    setHint (undoButton, ko (u8"Undo — 마지막 변경 되돌리기 (소리 설정만: Bypass·Solo·Delta·보기 설정은 그대로. A와 B는 기록이 따로)"));
     setHint (redoButton, ko (u8"Redo — 되돌린 변경 다시 적용"));
     setHint (aButton, ko (u8"A — 비교용 설정 A. A/B는 소리 설정만 바꿉니다 (Bypass·Solo·Delta·Analyzer·Masking은 그대로)"));
     setHint (bButton, ko (u8"B — 비교용 설정 B. 두 슬롯 모두 프로젝트와 함께 저장됩니다"));
@@ -82,7 +78,7 @@ MainView::MainView (FxAudioProcessor& p)
     setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역 표시. 켜면 그래프 위에 설정 줄이 내려옵니다 (비교할 트랙에도 이 플러그인이 필요)"));
     setHint (zoomButton, ko (u8"Zoom — 그래프의 dB 범위를 지금 곡선에 맞춤"));
     setHint (zoomMenu, ko (u8"Zoom 목록 — ±6 / ±12 / ±18 / ±30 dB"));
-    setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율"));
+    setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율, 맨 아래 줄은 버전"));
     setHint (sourceButton, ko (u8"Source — 소스 종류에 맞춘 분리 튜닝. 들어오는 소리와 맞는 것을 고르면 가장 잘 나뉩니다"));
     setHint (lockButton, ko (u8"Source Lock — 프리셋을 바꿔도 Source를 그대로 둠"));
     setHint (sepField, ko (u8"Transient Separation — 올릴수록 Transient로 분류되는 부분이 줄고 경계가 또렷해집니다 (Solo로 들으며 맞추세요)"));
@@ -104,8 +100,14 @@ MainView::MainView (FxAudioProcessor& p)
         resized();
     };
 
+    // The view takes the keyboard itself and has no use for any key: a click anywhere ends the typing in a value, and
+    // every key goes on to the DAW.
+    setWantsKeyboardFocus (true);
+    dropKeyboardFocus (*this);
+
     theme->addChangeListener (this);
     addMouseListener (this, true);   // one undo step per click (mouseDown / mouseUp below)
+    lastBlocks = proc.blockCount.load();
     refreshPresetBox();
     applyTheme();
     startTimerHz (30);
@@ -137,9 +139,15 @@ void MainView::applyTheme()
     repaint();
 }
 
-// every click anywhere in the editor is one undo step: what was pending is written down first, and the edit
-// is written down again when the button comes up
-void MainView::mouseDown (const juce::MouseEvent&) { proc.beginUserAction(); }
+// Every click anywhere in the editor begins an undo step. (JUCE calls this after the clicked component's own mouseDown:
+// one that edits right there has begun the step itself.)
+void MainView::mouseDown (const juce::MouseEvent& e)
+{
+    const bool begun = proc.takeEarlyBegin();
+    ValueField::clickedOn (e.originalComponent);      // what was being typed still belongs to the step before
+    if (! begun)
+        proc.beginUserAction();
+}
 void MainView::mouseUp (const juce::MouseEvent&)   { proc.endUserAction(); }
 
 //==============================================================================
@@ -153,6 +161,8 @@ juce::PopupMenu MainView::createSettingsMenu() const
     m.addSectionHeader (ko (u8"화면 배율 (UI Scale)"));
     for (int i = 0; i < 5; ++i)
         m.addItem (10 + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true, std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    m.addSeparator();
+    m.addItem (99, juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, false, false);      // to read, not to choose
     return m;
 }
 
@@ -288,15 +298,22 @@ void MainView::openSaveOverlay()
 {
     juce::Component::SafePointer<MainView> safe (this);
     saveOverlay = std::make_unique<SaveOverlay> (
-        [safe] (const juce::String& name)
+        [safe] (const juce::String& name, bool overwrite)
         {
+            using R = SaveOverlay::Result;
             if (safe == nullptr)
-                return;
-            if (safe->proc.presets.saveUser (name))
-            {
-                safe->refreshPresetBox();
-                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });
-            }
+                return R::failed;
+            auto& presets = safe->proc.presets;
+            if (presets.isFactoryName (name))
+                return R::factoryName;
+            const bool current = presets.getCurrentIndex() >= presets.getNumFactory() && presets.getCurrentName().equalsIgnoreCase (name);
+            if (! overwrite && ! current && presets.userPresetExists (name))
+                return R::exists;
+            if (! presets.saveUser (name))
+                return R::failed;
+            safe->refreshPresetBox();
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); });
+            return R::saved;
         },
         [safe] { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeSaveOverlay(); }); });
     addAndMakeVisible (*saveOverlay);
@@ -338,6 +355,7 @@ void MainView::timerCallback()
     const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
     if (fresh || stale)
         lastTickMs = now;
+    proc.displayLive = ! stale;
 
     plot.tick (fresh, fresh || stale ? dt : 0.0f);
     master.tick (fresh, stale || fresh ? dt : 0.0f, now);
@@ -347,8 +365,8 @@ void MainView::timerCallback()
     if (bands.getWantedHeight() != lastBandHeight || gdPanel.isVisible() != proc.uiGdOpen)
         resized();
 
-    undoButton.setEnabled (proc.undoManager.canUndo());
-    redoButton.setEnabled (proc.undoManager.canRedo());
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
     const auto& p = pal();
     const int slot = proc.getActiveSlot();
     aButton.setColour (juce::TextButton::buttonColourId, slot == 0 ? p.buttonOn : p.field);
@@ -468,6 +486,7 @@ void MainView::resized()
 FxAudioProcessorEditor::FxAudioProcessorEditor (FxAudioProcessor& p)
     : AudioProcessorEditor (p), proc (p), view (p)
 {
+    proc.editorOpened (true);
     setLookAndFeel (&lnf);
     addAndMakeVisible (view);
     view.onScaleChanged = [this] (float s) { applyScale (s); };
@@ -477,8 +496,10 @@ FxAudioProcessorEditor::FxAudioProcessorEditor (FxAudioProcessor& p)
 
 FxAudioProcessorEditor::~FxAudioProcessorEditor()
 {
+    juce::PopupMenu::dismissAllActiveMenus();      // they are drawn with lnf
     view.onScaleChanged = nullptr;
     setLookAndFeel (nullptr);
+    proc.editorOpened (false);
 }
 
 void FxAudioProcessorEditor::applyScale (float s)

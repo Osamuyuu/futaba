@@ -1,5 +1,6 @@
 #include "Presets.h"
 
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -135,43 +136,37 @@ bool PresetManager::skip (const juce::String& id) const
     return id == pid::source && state.getRawParameterValue (pid::srclock)->load() > 0.5f;
 }
 
-void PresetManager::setPlain (const juce::String& id, float value)
-{
-    if (skip (id))
-        return;
-    if (auto* p = state.getParameter (id))
-    {
-        p->beginChangeGesture();
-        p->setValueNotifyingHost (p->convertTo0to1 (value));
-        p->endChangeGesture();
-    }
-}
-
-void PresetManager::resetToDefaults()
+// Sets every sound parameter once, straight to the preset's value or else to its default, and leaves alone what is there
+// already: a parameter that does not change sends the host nothing, and the audio never runs through a half-loaded preset.
+void PresetManager::apply (const Values& values)
 {
     for (auto* p : state.processor.getParameters())
     {
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-        {
-            if (skip (rp->getParameterID()))
-                continue;
-            rp->beginChangeGesture();
-            rp->setValueNotifyingHost (rp->getDefaultValue());
-            rp->endChangeGesture();
-        }
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (rp == nullptr || skip (rp->getParameterID()))
+            continue;
+        const auto given = values.find (rp->getParameterID());
+        const float target = given != values.end() ? rp->convertTo0to1 (given->second) : rp->getDefaultValue();
+        if (std::abs (rp->getValue() - target) < 1.0e-6f)      // (a value does not come back from the parameter to the last bit)
+            continue;
+        rp->beginChangeGesture();
+        rp->setValueNotifyingHost (target);
+        rp->endChangeGesture();
     }
 }
 
 void PresetManager::applyTree (const juce::ValueTree& tree)
 {
-    resetToDefaults();
+    Values values;
     for (int i = 0; i < tree.getNumChildren(); ++i)
     {
         auto child = tree.getChild (i);
         const auto id = child.getProperty ("id").toString();
-        if (id.isNotEmpty() && child.hasProperty ("value"))
-            setPlain (id, (float) child.getProperty ("value"));
+        const float v = (float) child.getProperty ("value");
+        if (id.isNotEmpty() && child.hasProperty ("value") && std::isfinite (v))
+            values[id] = v;
     }
+    apply (values);
 }
 
 void PresetManager::load (int index)
@@ -182,9 +177,10 @@ void PresetManager::load (int index)
 
     if (index < nF)
     {
-        resetToDefaults();
+        Values values;
         for (auto& kv : factory()[(size_t) index].values)
-            setPlain (kv.first, (float) kv.second);
+            values[kv.first] = (float) kv.second;
+        apply (values);
     }
     else
     {
@@ -211,6 +207,23 @@ bool PresetManager::saveToFile (const juce::File& file)
 {
     auto xml = state.copyState().createXml();
     return xml != nullptr && file.getParentDirectory().createDirectory() && xml->writeTo (file);
+}
+
+bool PresetManager::isFactoryName (const juce::String& name) const
+{
+    for (auto& p : factory())
+    {
+        const auto f = juce::String::fromUTF8 (p.name);
+        if (f.equalsIgnoreCase (name.trim()) || juce::File::createLegalFileName (f).equalsIgnoreCase (juce::File::createLegalFileName (name.trim())))
+            return true;
+    }
+    return false;
+}
+
+bool PresetManager::userPresetExists (const juce::String& name) const
+{
+    const auto legal = juce::File::createLegalFileName (name.trim());
+    return legal.isNotEmpty() && getUserDirectory().getChildFile (legal + ".xml").existsAsFile();
 }
 
 bool PresetManager::saveUser (const juce::String& rawName)

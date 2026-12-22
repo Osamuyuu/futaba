@@ -52,7 +52,6 @@ private:
     juce::RangedAudioParameter* pGdOn = nullptr;
     juce::RangedAudioParameter* pGdR[2] {};
     juce::RangedAudioParameter* pMpMode = nullptr;
-    juce::RangedAudioParameter* pTrk = nullptr;
     float level[2] { -100.0f, -100.0f }, hold[2] { -100.0f, -100.0f }, rmsDb[2] { -100.0f, -100.0f }, gdDb[2] {};
     double holdUntil[2] {};
     bool clipped[2] {}, matchValid = false;

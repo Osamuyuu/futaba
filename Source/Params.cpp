@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <memory>
+#include <string>
 
 namespace fx
 {
@@ -58,7 +59,8 @@ namespace
     using Layout = juce::AudioProcessorValueTreeState::ParameterLayout;
 
     // Text typed into a value: with the Korean input mode on, the unit letters arrive as the Hangul on the same keys
-    // ("2.5k" as 2.5 and a vowel), and other input methods send full-width digits. Both are read as the keys pressed.
+    // ("2.5k" as 2.5 and a vowel), and other input methods send full-width digits. Both are read as the keys pressed. So
+    // are the minus sign and the dashes of a printed text (the hints and the manual have them) and the blanks in one.
     juce::String asTypedKeys (const juce::String& s)
     {
         static const char* const lead[19] = { "r", "R", "s", "e", "E", "f", "a", "q", "Q", "t", "T", "d", "w", "W", "c", "z", "x", "v", "g" };
@@ -73,6 +75,10 @@ namespace
             const auto c = (juce::uint32) p.getAndAdvance();
             if (c >= 0xff01 && c <= 0xff5e)             // full-width ASCII
                 out += (juce::juce_wchar) (c - 0xfee0);
+            else if (c == 0x2212 || (c >= 0x2010 && c <= 0x2015))
+                out += '-';
+            else if (c == 0x00a0 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x3000)
+                out += ' ';
             else if (c >= 0x3131 && c <= 0x314e)        // a consonant on its own
                 out += single[c - 0x3131];
             else if (c >= 0x314f && c <= 0x3163)        // a vowel on its own
@@ -88,13 +94,50 @@ namespace
         return out;
     }
 
-    // The number in the text. A comma is the decimal point ("3,5"), unless three digits follow it ("1,000").
-    float num (const juce::String& s)
+    // The first number in the text ("4:1" is 4, "1/3" is 1). A comma is the decimal point ("3,5", "0,125"), unless it can
+    // only separate thousands ("1,200.5") or is followed by three digits where the control goes that far: "1,200" in a
+    // frequency. top is the control's highest value in the unit that was typed. "1 200" is read like "1,200".
+    float num (const juce::String& s, float top = 0.0f)
     {
-        auto t = s.retainCharacters ("-0123456789.,");
-        const auto after = t.fromLastOccurrenceOf (",", false, false), before = t.upToFirstOccurrenceOf (",", false, false);
-        const bool thousands = t.containsChar ('.') || (after.length() == 3 && before.trimCharactersAtStart ("-0").isNotEmpty());
-        return (thousands ? t.removeCharacters (",") : t.replaceCharacter (',', '.')).getFloatValue();
+        std::string t, n;
+        for (auto p = s.getCharPointer(); ! p.isEmpty();)
+        {
+            const auto c = p.getAndAdvance();
+            t += c < 128 ? (char) c : '?';
+        }
+        auto digit = [&t] (size_t i) { return i < t.size() && t[i] >= '0' && t[i] <= '9'; };
+        auto point = [&t, digit] (size_t i) { return i < t.size() && (t[i] == '.' || t[i] == ',') && digit (i + 1); };
+
+        size_t i = 0;
+        while (i < t.size() && ! digit (i) && ! point (i))
+            ++i;
+        auto before = i;
+        while (before > 0 && t[before - 1] == ' ')
+            --before;
+        if (before > 0 && t[before - 1] == '-')
+            n = "-";
+
+        const auto first = i;
+        bool zero = true;
+        for (; digit (i); ++i)
+        {
+            zero = zero && t[i] == '0';
+            n += t[i];
+        }
+        if (i > first && i - first <= 3 && ! zero && i < t.size() && (t[i] == ',' || t[i] == ' ' || t[i] == '\''))
+        {
+            auto end = i;
+            while (end < t.size() && t[end] == t[i] && digit (end + 1) && digit (end + 2) && digit (end + 3) && ! digit (end + 4))
+                end += 4;
+            if (end > i && (top >= 1000.0f || end > i + 4 || (end < t.size() && t[end] == '.' && digit (end + 1))))
+                for (; i < end; ++i)
+                    if (digit (i))
+                        n += t[i];
+        }
+        if (point (i))
+            for (n += '.', ++i; digit (i); ++i)
+                n += t[i];
+        return juce::String (n).getFloatValue();
     }
 
     // "-0.0": a value that rounds to zero is written without the minus sign
@@ -131,7 +174,10 @@ namespace
         return FloatAttr()
             .withStringFromValueFunction ([] (float v, int) { return formatHz (v); })
             .withValueFromStringFunction ([] (const juce::String& s)
-                                          { return num (s) * (s.containsIgnoreCase ("k") ? 1000.0f : 1.0f); });
+                                          {
+                                              const bool k = s.containsIgnoreCase ("k");
+                                              return num (s, k ? 20.0f : 20000.0f) * (k ? 1000.0f : 1.0f);
+                                          });
     }
 
     // dB value where 0 reads "-" (dynamics range: off)
@@ -149,8 +195,8 @@ namespace
             .withValueFromStringFunction ([] (const juce::String& s) { return num (s.upToFirstOccurrenceOf (":", false, false)); });
     }
 
-    // 0 = Auto, otherwise from lo on; a shorter time typed in is the shortest there is, not Auto
-    FloatAttr fmtAutoTime (float lo)
+    // 0 = Auto, otherwise lo..hi; a shorter time typed in is the shortest there is, not Auto
+    FloatAttr fmtAutoTime (float lo, float hi)
     {
         return FloatAttr()
             .withStringFromValueFunction ([] (float v, int)
@@ -160,11 +206,12 @@ namespace
                                               // (juce::String (v, 0) would not round: it writes the float out in full)
                                               return (v < 9.95f ? juce::String (v, 1) : juce::String (juce::roundToInt (v))) + " ms";
                                           })
-            .withValueFromStringFunction ([lo] (const juce::String& s)
+            .withValueFromStringFunction ([lo, hi] (const juce::String& s)
                                           {
                                               if (s.containsIgnoreCase ("a")) return 0.0f;
                                               const bool sec = s.containsIgnoreCase ("s") && ! s.containsIgnoreCase ("ms");
-                                              const float v = num (s) * (sec ? 1000.0f : 1.0f);
+                                              const float unit = sec ? 1000.0f : 1.0f;
+                                              const float v = num (s, hi / unit) * unit;
                                               return v > 0.0f ? juce::jmax (lo, v) : 0.0f;
                                           });
     }
@@ -259,8 +306,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                 addFloat (l, id ("r"), n + "Range" + sn, Range (-30.0f, 30.0f, 0.01f), 0.0f, fmtRange());
                 addFloat (l, id ("th"), n + "Thresh" + sn, Range (-90.0f, 0.0f, 0.01f), -30.0f, fmt ("dB", 1));
                 addFloat (l, id ("ra"), n + "Ratio" + sn, logRange (1.0f, 20.0f), 2.0f, fmtRatio());
-                addFloat (l, id ("at"), n + "Attack" + sn, autoLogRange (0.5f, 500.0f), 0.0f, fmtAutoTime (0.5f));
-                addFloat (l, id ("rl"), n + "Release" + sn, autoLogRange (5.0f, 5000.0f), 0.0f, fmtAutoTime (5.0f));
+                addFloat (l, id ("at"), n + "Attack" + sn, autoLogRange (0.5f, 500.0f), 0.0f, fmtAutoTime (0.5f, 500.0f));
+                addFloat (l, id ("rl"), n + "Release" + sn, autoLogRange (5.0f, 5000.0f), 0.0f, fmtAutoTime (5.0f, 5000.0f));
             }
             addFloat (l, id ("p"), n + "Pan" + sn, Range (-100.0f, 100.0f, 0.1f), 0.0f, fmtPan());
         }
@@ -285,8 +332,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         addFloat (l, pid::gd ("th", s), "Global Dyn Thresh" + sn, Range (-90.0f, 0.0f, 0.01f), -30.0f, fmt ("dB", 1));
         addFloat (l, pid::gd ("kn", s), "Global Dyn Knee" + sn, Range (0.0f, 30.0f, 0.01f), 6.0f, fmt ("dB", 1));
         addFloat (l, pid::gd ("ra", s), "Global Dyn Ratio" + sn, logRange (1.0f, 20.0f), 2.0f, fmtRatio());
-        addFloat (l, pid::gd ("at", s), "Global Dyn Attack" + sn, autoLogRange (0.5f, 500.0f), 0.0f, fmtAutoTime (0.5f));
-        addFloat (l, pid::gd ("rl", s), "Global Dyn Release" + sn, autoLogRange (5.0f, 5000.0f), 0.0f, fmtAutoTime (5.0f));
+        addFloat (l, pid::gd ("at", s), "Global Dyn Attack" + sn, autoLogRange (0.5f, 500.0f), 0.0f, fmtAutoTime (0.5f, 500.0f));
+        addFloat (l, pid::gd ("rl", s), "Global Dyn Release" + sn, autoLogRange (5.0f, 5000.0f), 0.0f, fmtAutoTime (5.0f, 5000.0f));
     }
 
     // master

@@ -768,7 +768,14 @@ if want('text'):
     for given, shown in (('B3 Attack T=13.6921', '14 ms'), ('B3 Release T=243.484', '243 ms'), ('B3 Release T=3', '5.0 ms'), ('B3 Release T=0', 'Auto'),
                          ('B3 Release T=auto', 'Auto'), ('B3 Release T=1.5 s', '1.50 s'), ('B3 Freq=2.5k', '2.50 kHz'), ('B3 Freq=1,000', '1.00 kHz'),
                          ('B3 Freq=2.5\u314f', '2.50 kHz'), ('B3 Gain T=-3,5', '-3.5 dB'), ('B3 Gain T=-0.03', '0.0 dB'), ('B3 Thresh T=abc', '-30.0 dB'),
-                         ('B3 Pan T=L50', 'L50'), ('B3 Pan T=\u316350', 'L50'), ('Output T=', '0.0 dB')):
+                         ('B3 Pan T=L50', 'L50'), ('B3 Pan T=\u316350', 'L50'), ('Output T=', '0.0 dB'),
+                         # signs, commas and more than one number: the minus sign of a printed text, thousands, "1/3"
+                         ('B3 Gain T=\u22126', '-6.0 dB'), ('B3 Range T=\u201312 dB', '-12.0 dB'), ('B3 Thresh T=\u2014 40', '-40.0 dB'),
+                         ('B3 Range T=\u2212', '-'), ('B3 Pan T=\u221220', 'L20'), ('B3 Gain T=\uff0d\uff13\uff0e\uff15', '-3.5 dB'), ('B3 Gain T=\uff0b6', '6.0 dB'),
+                         ('B3 Freq=1,200', '1.20 kHz'), ('B3 Freq=1,200.5', '1.20 kHz'), ('B3 Freq=1 200', '1.20 kHz'), ('B3 Freq=1,200k', '1.20 kHz'),
+                         ('B3 Release T=1,200', '1.20 s'), ('B3 Release T=1,200 s', '1.20 s'), ('B3 Attack T=1,200', '1.2 ms'), ('B3 Gain T=1,200', '1.2 dB'),
+                         ('B3 Gain T=0,125', '0.1 dB'), ('B3 Ratio T=4:1', '4.00:1'), ('B3 Ratio T=4\uff1a1', '4.00:1'), ('B3 Ratio T=1/3', '1.00:1'),
+                         ('B3 Gain T=3 dB (6)', '3.0 dB'), ('B3 Freq=80-120 Hz', '80.0 Hz')):
         got, log = texts([given])
         name = given.split('=', 1)[0]
         ok = got.get(name) == shown

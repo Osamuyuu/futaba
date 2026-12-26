@@ -16,10 +16,10 @@ namespace
 
 EqPlot::EqPlot (FxAudioProcessor& p)
     : proc (p),
-      maskTitle ("MASKING", 12.5f, true),
-      sensLabel ("Sensitivity", 12.5f, false, juce::Justification::centredRight),
-      refLabel ("Reference", 12.5f, false, juce::Justification::centredRight),
-      nameLabel (ko (u8"이 트랙 이름"), 12.5f, false, juce::Justification::centredRight),
+      maskTitle ("MASKING", 14.5f, true),
+      sensLabel ("Sensitivity", 14.5f, false, juce::Justification::centredRight),
+      refLabel ("Reference", 14.5f, false, juce::Justification::centredRight),
+      nameLabel (ko (u8"이 트랙 이름"), 14.5f, false, juce::Justification::centredRight),
       maskType (p.apvts, pid::maskType),
       maskSens (p.apvts, pid::maskSens)
 {
@@ -62,16 +62,16 @@ EqPlot::EqPlot (FxAudioProcessor& p)
     };
     maskDir.onClick = [this] { setPlainGesture (pMaskDir, pMaskDir->getValue() > 0.5f ? 0.0f : 1.0f); };
     nameEdit.setEditable (true, true, false);
-    nameEdit.setFont (uiFont (13.5f));
+    nameEdit.setFont (uiFont (14.5f));
     nameEdit.setJustificationType (juce::Justification::centredLeft);
     nameEdit.setMinimumHorizontalScale (1.0f);
     nameEdit.onTextChange = [this] { proc.setInstanceName (nameEdit.getText()); };
 
-    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금의 마스킹 / Histogram: 최근 몇 초 평균 / Both: 평균 위에 지금을 밝게. 색이 붉을수록 심함, 옅은 회보라 = EQ로 없앤 부분"));
+    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금 / Histogram: 최근 몇 초 평균 / Both: 둘 다. 붉을수록 심함, 옅은 회보라 = EQ로 없앤 부분"));
     setHint (maskSens, ko (u8"Sensitivity — 낮추면 심하게 가려지는 곳만, 높이면 약한 마스킹까지 표시"));
-    setHint (maskRef, ko (u8"Reference — 비교할 다른 트랙(같은 플러그인을 꽂은 트랙) 또는 사이드체인 입력. 그 스펙트럼이 선으로 보입니다"));
+    setHint (maskRef, ko (u8"Reference — 비교할 트랙(같은 플러그인을 꽂은 트랙) 또는 사이드체인 입력. 그 스펙트럼이 선으로 보입니다"));
     setHint (maskDir, ko (u8"방향 — 이 트랙이 Reference를 가리는 곳 ↔ Reference가 이 트랙을 가리는 곳"));
-    setHint (nameEdit, ko (u8"다른 트랙의 Reference 목록에 보이는 이 트랙의 이름 (클릭해서 변경). DAW가 트랙 이름을 알려주면 그 이름을 씁니다"));
+    setHint (nameEdit, ko (u8"다른 트랙의 Reference 목록에 보일 이 트랙의 이름 (클릭해서 변경). DAW가 트랙 이름을 알려주면 그대로 씁니다"));
 
     // curve group selector
     for (int i = 0; i < 6; ++i)
@@ -626,38 +626,38 @@ void EqPlot::drawGrid (juce::Graphics& g)
     const auto& p = pal();
     g.setColour (p.bg);
     g.fillRect (getLocalBounds());
-    g.setFont (uiFont (12.0f));
+    g.setFont (uiFont (14.0f));
 
     const float freqs[] = { 20, 30, 40, 50, 60, 80, 100, 200, 300, 400, 500, 600, 800, 1000, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 20000 };
     for (float f : freqs)
     {
         const float x = xForFreq (f);
         const bool major = f == 20 || f == 50 || f == 100 || f == 200 || f == 500 || f == 1000 || f == 2000 || f == 5000 || f == 10000 || f == 20000;
-        g.setColour (p.line.withMultipliedAlpha (major ? 1.0f : 0.45f));
+        g.setColour (p.grid.withMultipliedAlpha (major ? 1.0f : 0.5f));
         g.drawVerticalLine (juce::roundToInt (x), graph.getY(), graph.getBottom());
         if (major)
         {
             g.setColour (p.textDim);
             const juce::String t = f >= 1000 ? juce::String (juce::roundToInt (f / 1000)) + "k" : juce::String (juce::roundToInt (f));
-            g.drawText (t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 2.0f, 40.0f, 16.0f), juce::Justification::centred, false);
+            drawLine (g, t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 2.0f, 40.0f, 17.0f), juce::Justification::centred);
         }
     }
     const float range = rangeDb(), step = range / 3.0f;
     for (int i = -3; i <= 3; ++i)
     {
         const float db = step * (float) i, y = yForGain (db);
-        g.setColour (i == 0 ? p.textDim.withAlpha (0.55f) : p.line);
+        g.setColour (i == 0 ? p.textDim.withAlpha (0.55f) : p.grid);
         g.drawHorizontalLine (juce::roundToInt (y), graph.getX(), graph.getRight());
         g.setColour (p.textDim);
-        g.drawText ((db > 0 ? "+" : "") + juce::String (juce::roundToInt (db)), juce::Rectangle<float> (0.0f, y - 8.0f, graph.getX() - 5.0f, 16.0f),
-                    juce::Justification::centredRight, false);
+        drawLine (g, (db > 0 ? "+" : "") + juce::String (juce::roundToInt (db)), juce::Rectangle<float> (0.0f, y - 9.0f, graph.getX() - 6.0f, 18.0f),
+                  juce::Justification::centredRight);
     }
     if (pAn[0]->getValue() > 0.5f)
     {
-        g.setColour (p.textDim.withMultipliedAlpha (0.75f));
+        g.setColour (p.textDim);
         for (float db = -12.0f; db >= -84.0f; db -= 12.0f)
-            g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (graph.getRight() + 4.0f, analyzerY (db) - 8.0f, 34.0f, 16.0f),
-                        juce::Justification::centredLeft, false);
+            drawLine (g, juce::String (juce::roundToInt (db)), juce::Rectangle<float> (graph.getRight() + 6.0f, analyzerY (db) - 9.0f, 34.0f, 18.0f),
+                      juce::Justification::centredLeft);
     }
     g.setColour (p.line);
     g.drawRect (graph.expanded (0.5f), 1.0f);
@@ -667,13 +667,15 @@ void EqPlot::drawAnalyzer (juce::Graphics& g)
 {
     const auto& p = pal();
     struct Style { int ring; juce::Colour fill, line; };
+    // the fills are pale enough for the curves of the same colours to stand out from them
+    const float fill = p.light ? 0.18f : 0.22f, line = 0.75f;
     const Style styles[] = {
-        { RingPreAll,  p.spectrumTop.withMultipliedAlpha (0.75f), juce::Colours::transparentBlack },
-        { RingPostAll, p.both.withAlpha (0.10f), p.both.withAlpha (0.55f) },
-        { RingPreN,    p.tonal.withAlpha (0.28f), p.tonal.withAlpha (0.75f) },
-        { RingPostN,   p.tonal.withAlpha (0.28f), p.tonal.withAlpha (0.75f) },
-        { RingPreT,    p.transient.withAlpha (0.28f), p.transient.withAlpha (0.8f) },
-        { RingPostT,   p.transient.withAlpha (0.28f), p.transient.withAlpha (0.8f) },
+        { RingPreAll,  p.spectrumTop.withMultipliedAlpha (0.6f), juce::Colours::transparentBlack },
+        { RingPostAll, p.both.withAlpha (0.10f), p.both.withAlpha (0.6f) },
+        { RingPreN,    p.tonal.withAlpha (fill), p.tonal.withAlpha (line) },
+        { RingPostN,   p.tonal.withAlpha (fill), p.tonal.withAlpha (line) },
+        { RingPreT,    p.transient.withAlpha (fill), p.transient.withAlpha (line) },
+        { RingPostT,   p.transient.withAlpha (fill), p.transient.withAlpha (line) },
     };
     for (auto& st : styles)
     {
@@ -704,19 +706,31 @@ void EqPlot::drawAnalyzer (juce::Graphics& g)
     }
 }
 
+// A line of text on top of the graph, in a box of its own so that no curve runs through it.
+void EqPlot::drawNote (juce::Graphics& g, const juce::String& text, float y, float size)
+{
+    const auto& p = pal();
+    g.setFont (uiFont (size, true));
+    const auto box = graph.withHeight (size * 1.8f).withY (y).withSizeKeepingCentre (textWidth (g.getCurrentFont(), text) + size * 1.6f, size * 1.8f);
+    g.setColour (p.readoutBg.withAlpha (1.0f));
+    g.fillRoundedRectangle (box, 4.0f);
+    g.setColour (p.line);
+    g.drawRoundedRectangle (box, 4.0f, 1.0f);
+    g.setColour (p.text);
+    drawLine (g, text, box, juce::Justification::centred);
+}
+
 void EqPlot::drawMasking (juce::Graphics& g)
 {
+    maskNote = {};
     if (pMaskOn->getValue() < 0.5f)
         return;
     const auto& p = pal();
     if (! maskValid)
     {
-        g.setColour (p.textDim);
-        g.setFont (uiFont (14.0f));
-        g.drawText (juce::roundToInt (plainValue (pMaskRef)) == 1
-                        ? ko (u8"사이드체인 입력이 연결되지 않았습니다 — DAW에서 이 플러그인의 Sidechain에 비교할 트랙을 보내세요")
-                        : ko (u8"Reference를 고르세요 — 비교할 트랙에도 이 플러그인을 꽂으면 목록에 나옵니다"),
-                    graph.withHeight (26.0f).translated (0.0f, 6.0f), juce::Justification::centred, false);
+        maskNote = juce::roundToInt (plainValue (pMaskRef)) == 1
+                       ? ko (u8"사이드체인 입력이 연결되지 않았습니다 — DAW에서 이 플러그인의 Sidechain에 비교할 트랙을 보내세요")
+                       : ko (u8"Reference를 고르세요 — 비교할 트랙에도 이 플러그인을 꽂으면 목록에 나옵니다");
         return;
     }
 
@@ -906,11 +920,11 @@ void EqPlot::strokeCurve (juce::Graphics& g, const std::vector<float>& db, juce:
         else        path.lineTo (x, y);
     }
     juce::PathStrokeType stroke (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-    if (maskImage.isValid() && ! dashed)
+    if (! dashed)
     {
-        // on top of the masking colours every curve gets a halo of the background's kind
-        g.setColour ((pal().light ? juce::Colours::white : juce::Colours::black).withAlpha (thickness > 1.5f ? 0.4f : 0.25f));
-        g.strokePath (path, juce::PathStrokeType (thickness + 2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        // a thin halo of the background's kind lifts every curve off the spectrum, and off the masking colours
+        g.setColour ((pal().light ? juce::Colours::white : juce::Colours::black).withMultipliedAlpha (colour.getFloatAlpha() * (thickness > 2.5f ? 0.6f : 0.4f)));
+        g.strokePath (path, juce::PathStrokeType (thickness + 2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
     g.setColour (colour);
     if (dashed)
@@ -967,12 +981,12 @@ void EqPlot::drawCurves (juce::Graphics& g)
     const float a = alphaFor (0);
     if (dynShown)
     {
-        strokeCurve (g, dynTotal[kN], p.tonal.withMultipliedAlpha (a), 1.1f, nullptr, false);
-        strokeCurve (g, dynTotal[kT], p.transient.withMultipliedAlpha (a), 1.1f, nullptr, false);
+        strokeCurve (g, dynTotal[kN], p.tonal.withMultipliedAlpha (a), 2.0f, nullptr, false);
+        strokeCurve (g, dynTotal[kT], p.transient.withMultipliedAlpha (a), 2.0f, nullptr, false);
     }
-    strokeCurve (g, total[0][kN], p.tonal.withMultipliedAlpha (a), 2.4f, &total[0][kT], false);
-    strokeCurve (g, total[0][kT], p.transient.withMultipliedAlpha (a), 2.4f, &total[0][kN], false);
-    strokeCurve (g, total[0][kT], p.both.withMultipliedAlpha (a), 2.4f, &total[0][kN], true);
+    strokeCurve (g, total[0][kN], p.tonal.withMultipliedAlpha (a), 3.0f, &total[0][kT], false);
+    strokeCurve (g, total[0][kT], p.transient.withMultipliedAlpha (a), 3.0f, &total[0][kN], false);
+    strokeCurve (g, total[0][kT], p.both.withMultipliedAlpha (a), 3.0f, &total[0][kN], true);
 }
 
 juce::Point<float> EqPlot::handlePos (int band, int s) const
@@ -1006,7 +1020,7 @@ void EqPlot::drawHandles (juce::Graphics& g)
     const auto& p = pal();
     const int sel = proc.uiCurveGroup;
     const bool selecting = groupBar.isVisible() && sel != 5;
-    g.setFont (uiFont (12.5f, true));
+    g.setFont (uiFont (14.0f, true));
 
     auto circle = [&] (juce::Point<float> c, float rad, juce::Colour fill, const juce::String& label, bool hot)
     {
@@ -1021,8 +1035,9 @@ void EqPlot::drawHandles (juce::Graphics& g)
         g.drawEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f, 1.3f);
         if (label.isNotEmpty())
         {
-            g.setColour (fill.getPerceivedBrightness() > 0.6f ? juce::Colour (0xff1a1a1a) : juce::Colours::white);
-            g.drawText (label, juce::Rectangle<float> (c.x - 14.0f, c.y - 9.0f, 28.0f, 18.0f), juce::Justification::centred, false);
+            const auto shown = p.bg.overlaidWith (fill);
+            g.setColour (fill.isOpaque() ? inkOn (shown) : faded (inkOn (shown), shown));
+            drawLine (g, label, juce::Rectangle<float> (c.x - 14.0f, c.y - 9.0f, 28.0f, 18.0f), juce::Justification::centred);
         }
     };
     auto tab = [&] (juce::Point<float> c, juce::Point<float> from, juce::Colour col, bool hot)
@@ -1129,15 +1144,15 @@ void EqPlot::drawHandles (juce::Graphics& g)
         t << "   Q " << juce::String (plainValue (r.q[0]), 2);
         if (std::abs (plainValue (r.q[0]) - plainValue (r.q[1])) > 0.005f)
             t << " / " << juce::String (plainValue (r.q[1]), 2);
-        g.setFont (uiFont (13.0f, true));
-        const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), t) + 16.0f;
-        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, 22.0f);
-        g.setColour (p.readoutBg);
+        g.setFont (uiFont (15.0f, true));
+        const float w = textWidth (g.getCurrentFont(), t) + 18.0f;
+        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, 24.0f);
+        g.setColour (p.readoutBg.withAlpha (1.0f));
         g.fillRoundedRectangle (box, 3.0f);
-        g.setColour (p.light ? p.readoutLine : p.line);
+        g.setColour (p.line);
         g.drawRoundedRectangle (box, 3.0f, 1.0f);
         g.setColour (p.text);
-        g.drawText (t, box, juce::Justification::centred, false);
+        drawLine (g, t, box, juce::Justification::centred);
     }
 }
 
@@ -1153,6 +1168,8 @@ void EqPlot::paint (juce::Graphics& g)
         drawMasking (g);
         drawCurves (g);
         drawHandles (g);
+        if (maskNote.isNotEmpty())
+            drawNote (g, maskNote, graph.getY() + 6.0f, 15.0f);
     }
     if (pMaskOn->getValue() > 0.5f)
     {
@@ -1497,17 +1514,7 @@ void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDe
         wheelBand = band;
         wheelAction = proc.getUserActionCount();
     }
-    // One notch of an ordinary wheel is one step of 15 %. Touch pads and high-resolution wheels send many small messages
-    // for the same movement: each counts for its size. (A notch is 120 units on Windows, which JUCE hands over as 0.234.
-    // On a Mac the events of a trackpad are marked smooth; those of a mouse wheel come in another unit: one step each.)
-    constexpr float notch = 0.5f * 120.0f / 256.0f;
-   #if JUCE_MAC
-    const bool partOfNotch = w.isSmooth;
-   #else
-    const bool partOfNotch = true;
-   #endif
-    const float steps = partOfNotch ? juce::jmin (1.0f, std::abs (w.deltaY) / notch) : 1.0f;
-    const float f = std::pow (1.15f, w.deltaY > 0.0f ? steps : -steps);
+    const float f = std::pow (1.15f, wheelNotches (w));      // 15 % a notch
     for (int s = 0; s < 2; ++s)
     {
         if ((part == PartT && s == kN) || (part == PartN && s == kT))
@@ -1617,15 +1624,15 @@ juce::String EqPlot::getHint() const
     switch (hoverPart)
     {
         case PartBoth:
-            return ko (u8"밴드 핸들 — 드래그: 주파수·게인(Transient·Tonal 함께)   Shift+드래그/휠: Q   Ctrl: 정밀   Alt+클릭: 끄기   Ctrl+Alt+드래그: 솔로   우클릭: 메뉴(T↔Tn 맞바꾸기 등)");
+            return ko (u8"밴드 핸들 — 드래그: 주파수·게인   휠·Shift+드래그: Q   Ctrl: 정밀   Alt+클릭: 끄기   Ctrl+Alt+드래그: 솔로   우클릭: 메뉴(맞바꾸기 등)");
         case PartTabT:
             return ko (u8"초록 탭 — 끌면 Transient만 따로 조절(핸들이 둘로 나뉨)");
         case PartTabN:
             return ko (u8"파랑 탭 — 끌면 Tonal만 따로 조절(핸들이 둘로 나뉨)");
         case PartT:
-            return ko (u8"Transient 핸들(초록) — 드래그: Transient만   더블클릭: Tonal을 여기로 합치기   Shift/휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
+            return ko (u8"Transient 핸들(초록) — 드래그: Transient만   더블클릭: Tonal을 여기로 합치기   휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
         case PartN:
-            return ko (u8"Tonal 핸들(파랑) — 드래그: Tonal만   더블클릭: Transient를 여기로 합치기   Shift/휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
+            return ko (u8"Tonal 핸들(파랑) — 드래그: Tonal만   더블클릭: Transient를 여기로 합치기   휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
         case PartRangeT:
         case PartRangeN:
             return ko (u8"다이내믹 Range 핸들 — 위로: 확장(+)  아래로: 압축(−). 가는 곡선이 지금 실제로 움직이는 양입니다");

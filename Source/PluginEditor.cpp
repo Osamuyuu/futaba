@@ -16,13 +16,13 @@ MainView::MainView (FxAudioProcessor& p)
       sourceButton (p.apvts, pid::source),
       lockButton (p.apvts, pid::srclock, "Lock"),
       sepField (p.apvts, pid::sep), decayField (p.apvts, pid::decay), smoothField (p.apvts, pid::smooth),
-      splitLabel ("SPLIT", 13.5f, true),
-      sourceLabel ("Source", 13.0f, false, juce::Justification::centredRight),
-      sepLabel ("Transient Separation", 13.0f, false, juce::Justification::centredRight),
-      decayLabel ("Transient Decay", 13.0f, false, juce::Justification::centredRight),
-      smoothLabel ("Smoothing", 13.0f, false, juce::Justification::centredRight),
-      hintLabel ({}, 13.0f, false),
-      latencyLabel ({}, 12.5f, false, juce::Justification::centredRight),
+      splitLabel ("SPLIT", 15.0f, true),
+      sourceLabel ("Source", 15.0f, false, juce::Justification::centredRight),
+      sepLabel ("Transient Separation", 15.0f, false, juce::Justification::centredRight),
+      decayLabel ("Transient Decay", 15.0f, false, juce::Justification::centredRight),
+      smoothLabel ("Smoothing", 15.0f, false, juce::Justification::centredRight),
+      hintLabel ({}, 15.5f, false),
+      latencyLabel ({}, 14.5f, false, juce::Justification::centredRight),
       proc (p)
 {
     // top bar
@@ -68,20 +68,20 @@ MainView::MainView (FxAudioProcessor& p)
     setHint (prevButton, ko (u8"이전 프리셋"));
     setHint (nextButton, ko (u8"다음 프리셋"));
     setHint (saveButton, ko (u8"Save — 저장 / 다른 이름으로 저장 / 파일로 저장 / 파일에서 불러오기 / 가져오기(Import)"));
-    setHint (undoButton, ko (u8"Undo — 마지막 변경 되돌리기 (소리 설정만: Bypass·Solo·Delta·보기 설정은 그대로. A와 B는 기록이 따로)"));
+    setHint (undoButton, ko (u8"Undo — 마지막 변경 되돌리기 (소리 설정만: Bypass·Solo·Delta·보기 설정은 그대로. A와 B는 따로)"));
     setHint (redoButton, ko (u8"Redo — 되돌린 변경 다시 적용"));
     setHint (aButton, ko (u8"A — 비교용 설정 A. A/B는 소리 설정만 바꿉니다 (Bypass·Solo·Delta·Analyzer·Masking은 그대로)"));
     setHint (bButton, ko (u8"B — 비교용 설정 B. 두 슬롯 모두 프로젝트와 함께 저장됩니다"));
     setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽(A↔B) 슬롯에 복사"));
     setHint (analyzerButton, ko (u8"Analyzer — 스펙트럼 분석기 켜기/끄기"));
     setHint (analyzerMenu, ko (u8"Analyzer 옵션 — Source(All / Split / Transient / Tonal), Routing(Pre / Post), Resolution, Decay, Freeze"));
-    setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역 표시. 켜면 그래프 위에 설정 줄이 내려옵니다 (비교할 트랙에도 이 플러그인이 필요)"));
+    setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역 표시. 켜면 그래프 위에 설정 줄이 나옵니다 (비교할 트랙에도 이 플러그인 필요)"));
     setHint (zoomButton, ko (u8"Zoom — 그래프의 dB 범위를 지금 곡선에 맞춤"));
     setHint (zoomMenu, ko (u8"Zoom 목록 — ±6 / ±12 / ±18 / ±30 dB"));
     setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율, 맨 아래 줄은 버전"));
     setHint (sourceButton, ko (u8"Source — 소스 종류에 맞춘 분리 튜닝. 들어오는 소리와 맞는 것을 고르면 가장 잘 나뉩니다"));
     setHint (lockButton, ko (u8"Source Lock — 프리셋을 바꿔도 Source를 그대로 둠"));
-    setHint (sepField, ko (u8"Transient Separation — 올릴수록 Transient로 분류되는 부분이 줄고 경계가 또렷해집니다 (Solo로 들으며 맞추세요)"));
+    setHint (sepField, ko (u8"Transient Separation — 올릴수록 Transient로 나뉘는 부분이 줄고 경계가 또렷해집니다 (Solo로 들으며 맞추세요)"));
     setHint (decayField, ko (u8"Transient Decay — Transient 구간이 닫히는 속도를 늦춤 = Transient가 길어지고 Tonal이 천천히 올라옴"));
     setHint (smoothField, ko (u8"Smoothing — 판단 속도를 늦춰 튀는 소리·거친 전환을 다듬음. 올릴수록 두 곡선의 차이가 줄어듭니다"));
 
@@ -91,7 +91,7 @@ MainView::MainView (FxAudioProcessor& p)
                                                               &sepField, &decayLabel, &decayField, &smoothLabel, &smoothField, &hintLabel, &latencyLabel })
         addAndMakeVisible (*c);
     addChildComponent (gdPanel);
-    splitLabel.colour = [] { return pal().text; };
+    splitLabel.colour = hintLabel.colour = [] { return pal().text; };
 
     bands.onLayoutChanged = [this] { resized(); };
     master.onGdPopout = [this]
@@ -323,6 +323,20 @@ void MainView::openSaveOverlay()
 
 void MainView::closeSaveOverlay() { saveOverlay.reset(); }
 
+// (declared in Widgets.h: these controls know their parameters only)
+void fx::wheelEdit (juce::AudioProcessor& p, int& lastAction, const std::function<void()>& edit)
+{
+    auto* f = dynamic_cast<FxAudioProcessor*> (&p);
+    jassert (f != nullptr);
+    if (f->getUserActionCount() != lastAction)      // something else has been done since: a new step
+    {
+        f->beginUserAction();
+        lastAction = f->getUserActionCount();
+    }
+    edit();
+    f->endUserAction();
+}
+
 juce::String MainView::hintFor (juce::Component* c) const
 {
    #if JUCE_MAC
@@ -390,7 +404,7 @@ void MainView::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     g.fillAll (p.bg);
-    auto top = getLocalBounds().removeFromTop (40);
+    auto top = getLocalBounds().removeFromTop (kHeaderH);
     g.setColour (p.bar);
     g.fillRect (top);
     g.setColour (p.line);
@@ -399,9 +413,9 @@ void MainView::paint (juce::Graphics& g)
     {
         g.setFont (uiFont (22.0f, true));
         g.setColour (p.title);
-        g.drawText (juce::String (JucePlugin_Name).toUpperCase(), titleArea, juce::Justification::centred, false);
+        drawLine (g, juce::String (JucePlugin_Name).toUpperCase(), titleArea, juce::Justification::centred);
     }
-    auto bottom = getLocalBounds().removeFromBottom (28 + 36);
+    auto bottom = getLocalBounds().removeFromBottom (kHintH + 36);
     g.setColour (p.bar);
     g.fillRect (bottom);
     g.setColour (p.line);
@@ -413,7 +427,7 @@ void MainView::resized()
 {
     auto r = getLocalBounds();
 
-    auto top = r.removeFromTop (40).reduced (8, 6);
+    auto top = r.removeFromTop (kHeaderH).reduced (8, 7);
     presetBox.setBounds (top.removeFromLeft (juce::jlimit (170, 250, getWidth() / 5)));
     top.removeFromLeft (4);
     prevButton.setBounds (top.removeFromLeft (26));
@@ -442,9 +456,9 @@ void MainView::resized()
     analyzerMenu.setBounds (top.removeFromRight (22));
     top.removeFromRight (1);
     analyzerButton.setBounds (top.removeFromRight (80));
-    titleArea = juce::Rectangle<int> (copyButton.getRight() + 8, 0, juce::jmax (0, analyzerButton.getX() - 16 - copyButton.getRight()), 40);
+    titleArea = juce::Rectangle<int> (copyButton.getRight() + 8, 0, juce::jmax (0, analyzerButton.getX() - 16 - copyButton.getRight()), kHeaderH);
 
-    auto hint = r.removeFromBottom (28).reduced (10, 4);
+    auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (10).withTrimmedRight (20);      // (the corner that resizes the window)
     latencyLabel.setBounds (hint.removeFromRight (230));
     hintLabel.setBounds (hint);
 
@@ -475,7 +489,7 @@ void MainView::resized()
     if (proc.uiGdOpen)
     {
         gdPanel.setBounds (master.getX() - GlobalDynPanel::kWidth - 4,
-                           juce::jmax (44, master.getBottom() - GlobalDynPanel::kHeight - 60), GlobalDynPanel::kWidth, GlobalDynPanel::kHeight);
+                           juce::jmax (kHeaderH + 4, master.getBottom() - GlobalDynPanel::kHeight - 60), GlobalDynPanel::kWidth, GlobalDynPanel::kHeight);
         gdPanel.toFront (false);
     }
     if (saveOverlay != nullptr)

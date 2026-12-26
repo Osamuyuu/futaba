@@ -51,6 +51,8 @@ public:
     TextLabel splitLabel, sourceLabel, sepLabel, decayLabel, smoothLabel, hintLabel, latencyLabel;
     std::function<void (float)> onScaleChanged;
 
+    static constexpr int kHeaderH = 46, kHintH = 30;
+
 private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

@@ -56,7 +56,7 @@ public:
     juce::TextButton eqButton { "EQ" }, panButton { "Pan" }, resetButton { "Reset" }, dynCloseButton { "Dyn x" }, collapseButton;
     std::function<void()> onLayoutChanged;
 
-    static constexpr int kHeaderH = 30, kRowH = 26, kMargin = 104;
+    static constexpr int kHeaderH = 30, kRowH = 27, kMargin = 104, kMeterH = 18;
 
 private:
     void layoutChanged();

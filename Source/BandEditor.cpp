@@ -5,7 +5,7 @@ namespace fx
 
 namespace
 {
-    const juce::StringArray kTypeShort { "Lo Shelf", "Peak", "Notch", "Hi Shelf", "Tilt", "Bandpass" };
+    const juce::StringArray kTypeShort { "Lo Shelf|LoSh", "Peak", "Notch", "Hi Shelf|HiSh", "Tilt", "Bandpass|BPass|BP" };
     const juce::StringArray kSlopeShort { "6 dB", "12 dB", "24 dB", "36 dB", "48 dB" };
     const juce::StringArray kPanShort { "Pan L/R", "Width M/S", "Left", "Right", "Mid", "Side" };
 
@@ -58,7 +58,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
             juce::Component::SafePointer<BandColumn> safe (this);
             showMenu (createDynMenu(), dynButton, [safe] (int r) { if (safe != nullptr) safe->dynMenuChosen (r); });
         };
-        setHint (dynButton, ko (u8"Dynamics — 이 밴드를 다이내믹 밴드로: Transient / Both / Tonal 중 선택 (Range를 '-'에서 움직여도 켜집니다)"));
+        setHint (dynButton, ko (u8"Dynamics — 이 밴드를 다이내믹 밴드로: Transient / Both / Tonal 중 선택 (Range를 움직여도 켜집니다)"));
         addAndMakeVisible (dynButton);
 
         popoutButton.setButtonText (juce::String::fromUTF8 (u8"»"));
@@ -67,7 +67,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
         addAndMakeVisible (popoutButton);
 
         freqField = std::make_unique<ValueField> (s, id ("freq"));
-        setHint (*freqField, ko (u8"Frequency — Transient·Tonal 공용. 드래그: 조절   Ctrl: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
+        setHint (*freqField, ko (u8"Frequency — Transient·Tonal 공용. 드래그·휠: 조절   Ctrl: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
         addAndMakeVisible (*freqField);
 
         gain = std::make_unique<PairField> (s, id ("gT"), id ("gN"));
@@ -83,7 +83,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
                 setPlainGesture (refs.dyn, (float) TriBoth);
         };
         notchSource = std::make_unique<ChoiceButton> (s, id ("nsrc"));
-        notchSource->colourFor = [] (int i) { return i == 0 ? pal().transient : i == 2 ? pal().tonal : pal().text; };
+        notchSource->colourFor = [] (int i) { return tintText (i == 0 ? Tint::Transient : i == 2 ? Tint::Tonal : Tint::Neutral); };
         setHint (*notchSource, ko (u8"Notch Source — 노치를 Transient / Both / Tonal 중 어디에 걸지"));
         keyButton = std::make_unique<ChoiceButton> (s, id ("key"));
         widthButton = std::make_unique<ChoiceButton> (s, id ("kw"), juce::StringArray { "Band", "Full" });
@@ -95,11 +95,11 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
         for (auto* pf : { gain.get(), range.get(), thresh.get(), ratio.get(), attack.get(), release.get() })
             pf->setCompact (true);
         gain->describe (ko (u8"Gain (−30…+30 dB)"));
-        range->describe (ko (u8"Range — 다이내믹 한도: +확장 / −압축, '-'에서 움직이면 다이내믹스 켜짐"));
-        thresh->describe (ko (u8"Thresh — 이 레벨 위에서 다이내믹스 작동 (−90…0 dB)"));
-        ratio->describe (ko (u8"Ratio — 1:1…20:1 (2:1 = Thresh 위 레벨을 절반으로 압축 / 두 배로 확장)"));
-        attack->describe (ko (u8"Attack — Auto 또는 0.5…500 ms (맨 아래로 내리면 Auto)"));
-        release->describe (ko (u8"Release — Auto 또는 5 ms…5 s (맨 아래로 내리면 Auto)"));
+        range->describe (ko (u8"Range — 다이내믹 한도: +확장 / −압축, 움직이면 켜짐"));
+        thresh->describe (ko (u8"Thresh — 이 레벨 위에서 작동 (−90…0 dB)"));
+        ratio->describe (ko (u8"Ratio — 1:1…20:1 (2:1 = Thresh 위를 절반으로 / 두 배로)"));
+        attack->describe (ko (u8"Attack — 0.5…500 ms (맨 아래로 내리면 Auto)"));
+        release->describe (ko (u8"Release — 5 ms…5 s (맨 아래로 내리면 Auto)"));
     }
     else
     {
@@ -110,11 +110,11 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
     }
     q.setCompact (true);
     pan.setCompact (true);
-    q.describe (ko (u8"Q (0.1…20) — 링크 손잡이는 비율 유지. Shelf·HP·LP는 1.0 = Butterworth"));
-    pan.describe (ko (u8"Pan / Width — 이 밴드 효과를 한쪽으로 (L100 = 왼쪽·Mid만, R100 = 오른쪽·Side만)"));
+    q.describe (ko (u8"Q (0.1…20) — 클수록 좁게. Shelf·HP·LP는 1.0이 기본 모양"));
+    pan.describe (ko (u8"Pan / Width — 효과를 한쪽으로 (L100 = 왼쪽·Mid만, R100 = 오른쪽·Side만)"));
     addAndMakeVisible (q);
     addChildComponent (pan);
-    setHint (panMode, ko (u8"Pan Mode — Pan (L/R): 효과를 좌우로 / Width (M/S): 가운데·양옆으로 / Left·Right·Mid·Side: 그 채널에만 적용(반대쪽은 그대로)"));
+    setHint (panMode, ko (u8"Pan Mode — Pan (L/R): 효과를 좌우로 / Width (M/S): 가운데·양옆으로 / Left·Right·Mid·Side: 그 채널에만"));
     addChildComponent (panMode);
 }
 
@@ -177,7 +177,7 @@ void BandColumn::refresh()
     activeButton.setColour (juce::TextButton::textColourOffId, on ? p.buttonOnText : p.textDim);
     const bool soloed = proc.soloBand.load() == band;
     soloButton.setColour (juce::TextButton::buttonColourId, soloed ? p.thresh : p.field);
-    soloButton.setColour (juce::TextButton::textColourOffId, soloed ? juce::Colour (0xff1a1a1a) : p.textDim);
+    soloButton.setColour (juce::TextButton::textColourOffId, soloed ? inkOn (p.thresh) : p.textDim);
 
     const bool rowsVisible = ! collapsed;
     slopeButton.setVisible (rowsVisible);
@@ -234,12 +234,12 @@ void BandColumn::resized()
     auto row = [&r, rowH] { return r.removeFromTop (rowH).reduced (0, 2); };
 
     auto head = r.removeFromTop (BandEditor::kHeaderH).reduced (0, 3);
-    activeButton.setBounds (head.removeFromLeft (isNumbered (band) ? 26 : 34));
-    head.removeFromLeft (3);
+    activeButton.setBounds (head.removeFromLeft (isNumbered (band) ? 24 : 34));
+    head.removeFromLeft (2);
     if (isNumbered (band))
     {
-        popoutButton.setBounds (head.removeFromRight (20));
-        head.removeFromRight (3);
+        popoutButton.setBounds (head.removeFromRight (18));
+        head.removeFromRight (2);
         typeButton->setBounds (head);
     }
     if (collapsed)
@@ -247,11 +247,11 @@ void BandColumn::resized()
 
     auto r2 = row();
     soloButton.setBounds (r2.removeFromLeft (24));
-    r2.removeFromLeft (3);
+    r2.removeFromLeft (2);
     if (isNumbered (band))
     {
         dynButton.setBounds (r2.removeFromLeft (24));
-        r2.removeFromLeft (3);
+        r2.removeFromLeft (2);
     }
     slopeButton.setBounds (r2);
 
@@ -283,10 +283,10 @@ void BandColumn::resized()
         attack->setBounds (row());
         release->setBounds (row());
         auto kr = row();
-        keyButton->setBounds (kr.removeFromLeft (kr.getWidth() * 3 / 5 - 1));
+        keyButton->setBounds (kr.removeFromLeft (kr.getWidth() * 3 / 5));
         kr.removeFromLeft (2);
         widthButton->setBounds (kr);
-        dynMeter = r.removeFromTop (14).reduced (0, 2);
+        dynMeter = r.removeFromTop (BandEditor::kMeterH).reduced (0, 3);
     }
 }
 
@@ -307,7 +307,7 @@ void BandColumn::paint (juce::Graphics& g)
             const float db = refs.dynFor (s) ? proc.getShownBandDyn (band, s) : 0.0f;
             const float half = bar.getWidth() * 0.5f, cx = bar.getCentreX();
             const float w = juce::jlimit (-half, half, db / 30.0f * half);
-            g.setColour (s == kT ? p.transient : p.tonal);
+            g.setColour (s == kT ? p.rmsBar[0] : p.rmsBar[1]);
             g.fillRect (w < 0.0f ? juce::Rectangle<float> (cx + w, bar.getY(), -w, bar.getHeight()) : juce::Rectangle<float> (cx, bar.getY(), w, bar.getHeight()));
             g.setColour (p.textDim);
             g.drawVerticalLine (juce::roundToInt (cx), bar.getY(), bar.getBottom());
@@ -348,7 +348,7 @@ int BandEditor::getWantedHeight() const
         return kHeaderH + 4;
     int h = kHeaderH + 5 * kRowH + 6;
     if (proc.uiPanel == 0 && (proc.uiDynOpen & 0x7e) != 0)
-        h += 4 + 5 * kRowH + 14;
+        h += 4 + 5 * kRowH + kMeterH;
     return h;
 }
 
@@ -432,7 +432,7 @@ void BandEditor::paint (juce::Graphics& g)
         return;
 
     // row names
-    g.setFont (uiFont (12.5f, true));
+    g.setFont (uiFont (14.5f, true));
     g.setColour (p.textDim);
     const bool pan = proc.uiPanel == 1 && proc.isStereo();
     juce::StringArray names;
@@ -441,7 +441,7 @@ void BandEditor::paint (juce::Graphics& g)
     int y = kHeaderH + kRowH;
     for (auto& n : names)
     {
-        g.drawText (n, juce::Rectangle<int> (8, y, kMargin - 14, kRowH), juce::Justification::centredRight, false);
+        drawLine (g, n, juce::Rectangle<int> (4, y, kMargin - 12, kRowH), juce::Justification::centredRight);
         y += kRowH;
     }
     if (! pan && (proc.uiDynOpen & 0x7e) != 0)
@@ -449,10 +449,10 @@ void BandEditor::paint (juce::Graphics& g)
         y += 4;
         for (auto* n : { "THRESH", "RATIO", "ATTACK", "RELEASE", "KEY / WIDTH" })
         {
-            g.drawText (n, juce::Rectangle<int> (8, y, kMargin - 14, kRowH), juce::Justification::centredRight, false);
+            drawLine (g, n, juce::Rectangle<int> (4, y, kMargin - 12, kRowH), juce::Justification::centredRight);
             y += kRowH;
         }
-        g.drawText ("GAIN CHANGE", juce::Rectangle<int> (8, y - 2, kMargin - 14, 14), juce::Justification::centredRight, false);
+        drawLine (g, "GAIN CHANGE", juce::Rectangle<int> (4, y - 1, kMargin - 12, kMeterH), juce::Justification::centredRight);
     }
 }
 

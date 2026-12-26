@@ -3,17 +3,31 @@
 namespace fx
 {
 
-juce::Colour tintColour (Tint t) noexcept
+juce::Colour tintText (Tint t) noexcept
 {
     const auto& p = pal();
     switch (t)
     {
-        case Tint::Transient: return p.transient;
-        case Tint::Tonal:     return p.tonal;
-        case Tint::Both:      return p.both;
+        case Tint::Transient: return p.transientText;
+        case Tint::Tonal:     return p.tonalText;
         case Tint::Neutral:
         default:              return p.text;
     }
+}
+
+// One notch of an ordinary wheel is 120 units on Windows, which JUCE hands over as 0.234. Touch pads and high-resolution
+// wheels send many small messages for the same movement: each counts for its size. On a Mac the events of a trackpad are
+// marked smooth; those of a mouse wheel come in another unit: one step each.
+float wheelNotches (const juce::MouseWheelDetails& w) noexcept
+{
+    constexpr float notch = 0.5f * 120.0f / 256.0f;
+   #if JUCE_MAC
+    const bool partOfNotch = w.isSmooth;
+   #else
+    const bool partOfNotch = true;
+   #endif
+    const float steps = partOfNotch ? juce::jmin (1.0f, std::abs (w.deltaY) / notch) : 1.0f;
+    return w.deltaY > 0.0f ? steps : w.deltaY < 0.0f ? -steps : 0.0f;
 }
 
 //==============================================================================
@@ -52,54 +66,70 @@ namespace
     }
 }
 
-ValueField::ValueField (juce::AudioProcessorValueTreeState& s, const juce::String& id, Tint t)
+ValueField::ValueField (juce::AudioProcessorValueTreeState& s, const juce::String& id, Tint t, const juce::String& partnerID)
     : param (s.getParameter (id)),
+      partner (partnerID.isNotEmpty() ? s.getParameter (partnerID) : nullptr),
       processor (s.processor),
       attachment (*param, [this] (float) { repaint(); }, nullptr),
       tint (t)
 {
     jassert (param != nullptr);
+    if (partner != nullptr)
+        partnerAttachment = std::make_unique<juce::ParameterAttachment> (*partner, [this] (float) { repaint(); }, nullptr);
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
 }
 
-ValueField::~ValueField()
+ValueField::~ValueField() { endDrag(); }       // closed in the middle of a drag: the host must not be left with an open gesture
+
+namespace
 {
-    if (dragging)       // closed in the middle of a drag: the host must not be left with an open gesture
-        attachment.endGesture();
+    juce::String shortened (const juce::String& text)
+    {
+        return text.replace (" dB", "").replace (" ms", "ms").replace (" s", "s").replace (" %", "%").replace (" Hz", "").replace (" kHz", "k");
+    }
+
+    // "35.0 Hz" and "60.0 Hz" side by side in one box: "35 / 60"
+    juce::String shortest (const juce::String& text)
+    {
+        auto t = shortened (text);
+        const bool k = t.endsWithChar ('k');
+        t = t.trimCharactersAtEnd ("k");
+        if (t.containsChar ('.'))
+            t = t.trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+        return k ? t + "k" : t;
+    }
 }
 
 juce::String ValueField::getShownText() const
 {
-    auto text = param->getCurrentValueAsText();
-    if (compact)
-        text = text.replace (" dB", "").replace (" ms", "ms").replace (" s", "s").replace (" %", "%").replace (" Hz", "").replace (" kHz", "k");
-    return text;
+    const auto text = param->getCurrentValueAsText();
+    if (partner != nullptr)
+    {
+        const auto other = partner->getCurrentValueAsText();
+        if (other != text)
+            return shortest (text) + " / " + shortest (other);
+    }
+    return compact ? shortened (text) : text;
 }
+
+juce::Font ValueField::getFont (bool two) const { return uiFont (two ? fontHeight * 0.8f : fontHeight, tint != Tint::Neutral || fontHeight > 18.0f); }
 
 void ValueField::paint (juce::Graphics& g)
 {
     const auto& p = pal();
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
-    if (boxed)
-    {
-        g.setColour (p.field);
-        g.fillRoundedRectangle (r, 3.0f);
-        g.setColour (dragging ? p.accent : p.line);
-        g.drawRoundedRectangle (r, 3.0f, 1.0f);
-    }
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const float corner = getHeight() > 32 ? 5.0f : 3.0f;
+    g.setColour (p.field);
+    g.fillRoundedRectangle (r, corner);
+    g.setColour (dragging ? p.accent : p.line);
+    g.drawRoundedRectangle (r, corner, dragging ? 1.5f : 1.0f);
     if (editor != nullptr)
         return;
-    auto c = tint == Tint::Neutral ? p.text : tintColour (tint);
-    if (tint != Tint::Neutral && p.light)
-        c = c.darker (0.25f);
-    g.setColour (c.withMultipliedAlpha (dimmed || ! isEnabled() ? 0.38f : 1.0f));
+    const auto c = tintText (tint);
     const auto shown = getShownText();
-    const bool bold = tint != Tint::Neutral;
-    float size = juce::jmin (14.0f, (float) getHeight() * 0.64f);
-    while (size > 10.0f && juce::GlyphArrangement::getStringWidth (uiFont (size, bold), shown) > (float) getWidth() - 4.0f)
-        size -= 0.5f;
-    g.setFont (uiFont (size, bold));
-    g.drawText (shown, getLocalBounds().reduced (2, 0), juce::Justification::centred, false);
+    g.setColour (dimmed || ! isEnabled() ? faded (c, p.field) : c);
+    g.setFont (getFont (shown.contains (" / ")));
+    drawLine (g, shown, getLocalBounds(), juce::Justification::centred);
 }
 
 void ValueField::resized()
@@ -116,16 +146,44 @@ void ValueField::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isAltDown())
     {
         beginEarlyUserAction (processor);
-        attachment.setValueAsCompleteGesture (param->convertFrom0to1 (param->getDefaultValue()));
-        if (onUserChange) onUserChange();
+        setBoth (param->getDefaultValue(), partner != nullptr ? partner->getDefaultValue() : 0.0f);
         return;
     }
     startNorm = param->getValue();
+    startPartner = partner != nullptr ? partner->getValue() : 0.0f;
     startPx = lastPx = 0.0f;
     dragFine = e.mods.isCommandDown();
     dragging = true;
-    attachment.beginGesture();
+    beginGesture();
     repaint();
+}
+
+void ValueField::beginGesture()
+{
+    attachment.beginGesture();
+    if (partnerAttachment != nullptr)
+        partnerAttachment->beginGesture();
+}
+
+// Two values move by the same amount and stop where the first one reaches its end, so that their distance survives.
+void ValueField::moveFrom (float norm, float partnerNorm, float d)
+{
+    if (partner == nullptr)
+    {
+        attachment.setValueAsPartOfGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, norm + d)));
+        return;
+    }
+    d = juce::jlimit (-juce::jmin (norm, partnerNorm), 1.0f - juce::jmax (norm, partnerNorm), d);
+    attachment.setValueAsPartOfGesture (param->convertFrom0to1 (norm + d));
+    partnerAttachment->setValueAsPartOfGesture (partner->convertFrom0to1 (partnerNorm + d));
+}
+
+void ValueField::setBoth (float norm, float partnerNorm)
+{
+    attachment.setValueAsCompleteGesture (param->convertFrom0to1 (norm));
+    if (partner != nullptr)
+        partnerAttachment->setValueAsCompleteGesture (partner->convertFrom0to1 (partnerNorm));
+    if (onUserChange) onUserChange();
 }
 
 void ValueField::mouseDrag (const juce::MouseEvent& e)
@@ -139,22 +197,50 @@ void ValueField::mouseDrag (const juce::MouseEvent& e)
     {
         dragFine = ! dragFine;
         startNorm = param->getValue();
+        startPartner = partner != nullptr ? partner->getValue() : 0.0f;
         startPx = lastPx;
     }
     lastPx = px;
-    const float d = (px - startPx) / (dragFine ? 1500.0f : 220.0f);
-    attachment.setValueAsPartOfGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, startNorm + d)));
+    moveFrom (startNorm, startPartner, (px - startPx) / (dragFine ? 1500.0f : 220.0f));
     if (onUserChange) onUserChange();
 }
 
-void ValueField::mouseUp (const juce::MouseEvent&)
+void ValueField::mouseUp (const juce::MouseEvent&) { endDrag(); }
+
+void ValueField::endDrag()
 {
-    if (dragging)
+    if (! dragging)
+        return;
+    dragging = false;
+    attachment.endGesture();
+    if (partnerAttachment != nullptr)
+        partnerAttachment->endGesture();
+    repaint();
+}
+
+// One notch is a 120th of the whole way: half a decibel of gain, a semitone of frequency.
+void ValueField::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const float notches = w.isInertial ? 0.0f : wheelNotches (w);      // (not by the momentum after the fingers have left a trackpad)
+    if (! isEnabled() || isEditing() || dragging || notches == 0.0f)
+        return;
+    clickedOn (this);
+    const float step = notches / (e.mods.isCommandDown() ? 820.0f : 120.0f);
+    const float from = param->getValue(), fromPartner = partner != nullptr ? partner->getValue() : 0.0f;
+    float d = step;
+    // "Auto" fills the lowest part of a scale: as many steps at once as it takes to leave it
+    for (int i = 0; i < 40 && std::abs (param->convertTo0to1 (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, from + d))) - from) < 1.0e-6f; ++i)
+        d += step;
+    wheelEdit (processor, wheelAction, [&]
     {
-        dragging = false;
+        beginGesture();
+        moveFrom (from, fromPartner, d);
         attachment.endGesture();
-        repaint();
-    }
+        if (partnerAttachment != nullptr)
+            partnerAttachment->endGesture();
+        if (onUserChange) onUserChange();
+    });
+    repaint();
 }
 
 void ValueField::mouseDoubleClick (const juce::MouseEvent& e)
@@ -168,13 +254,14 @@ void ValueField::showEditor()
     if (editor != nullptr)
         return;
     editor = std::make_unique<juce::TextEditor>();
-    editor->setFont (uiFont (juce::jmin (14.0f, (float) getHeight() * 0.64f)));
+    textShown = getShownText().contains (" / ") ? getShownText() : param->getCurrentValueAsText();
+    const auto font = getFont (textShown.contains (" / "));
+    editor->setFont (font);
     editor->setJustification (juce::Justification::centred);
-    textShown = param->getCurrentValueAsText();
     editor->setText (textShown, false);
     editor->setColour (juce::TextEditor::outlineColourId, pal().accent);
     editor->setColour (juce::TextEditor::focusedOutlineColourId, pal().accent);
-    editor->setIndents (1, 1);
+    editor->setIndents (1, juce::jmax (1, juce::roundToInt (((float) getHeight() - font.getHeight()) * 0.5f) - 1));
     addAndMakeVisible (*editor);
     editor->setBounds (getLocalBounds());
     editor->selectAll();
@@ -195,11 +282,18 @@ void ValueField::clickedOn (const juce::Component* c)
 void ValueField::commitText (const juce::String& text)
 {
     // (text that is no value for this parameter reads as the value it has: Params.cpp)
-    const float v = juce::jlimit (0.0f, 1.0f, param->getValueForText (text));
-    if (text.trim().isEmpty() || std::abs (v - param->getValue()) < 1.0e-6f)
+    if (text.trim().isEmpty())
         return;
-    attachment.setValueAsCompleteGesture (param->convertFrom0to1 (v));
-    if (onUserChange) onUserChange();
+    const bool two = partner != nullptr && text.containsChar ('/');
+    const float v = juce::jlimit (0.0f, 1.0f, param->getValueForText (two ? text.upToFirstOccurrenceOf ("/", false, false) : text));
+    // one value for two parameters goes to both; what is no value leaves both as they are
+    const bool same = std::abs (v - param->getValue()) < 1.0e-6f;
+    const float v2 = partner == nullptr ? 0.0f
+                   : two ? juce::jlimit (0.0f, 1.0f, partner->getValueForText (text.fromFirstOccurrenceOf ("/", false, false)))
+                   : same && ! text.containsAnyOf ("0123456789") ? partner->getValue() : v;
+    if (same && (partner == nullptr || std::abs (v2 - partner->getValue()) < 1.0e-6f))
+        return;
+    setBoth (v, v2);
 }
 
 void ValueField::closeEditor (bool apply)
@@ -230,15 +324,15 @@ PairField::PairField (juce::AudioProcessorValueTreeState& s, const juce::String&
 void PairField::describe (const juce::String& what)
 {
     const auto pre = what.isEmpty() ? juce::String() : what + "  |  ";
-    setHint (t, pre + ko (u8"왼쪽(초록) = Transient 값 — 드래그: 조절   Ctrl+드래그: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
-    setHint (n, pre + ko (u8"오른쪽(파랑) = Tonal 값 — 드래그: 조절   Ctrl+드래그: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
-    setHint (*this, pre + ko (u8"가운데 손잡이 — 드래그: Transient·Tonal 함께(차이 유지)   더블클릭: Tonal을 Transient 값에 맞춤"));
+    setHint (t, pre + ko (u8"초록 = Transient — 드래그·휠: 조절   Ctrl: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
+    setHint (n, pre + ko (u8"파랑 = Tonal — 드래그·휠: 조절   Ctrl: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
+    setHint (*this, pre + ko (u8"가운데 손잡이 — 드래그: 둘을 함께(차이 유지)   더블클릭: Tonal을 Transient에 맞춤"));
 }
 
 void PairField::resized()
 {
     auto r = getLocalBounds();
-    const int gw = juce::jlimit (10, 16, getWidth() / 8);
+    const int gw = gripWidth > 0 ? gripWidth : juce::jlimit (10, 16, getWidth() / 8);
     const int fw = (getWidth() - gw) / 2;
     t.setBounds (r.removeFromLeft (fw));
     n.setBounds (r.removeFromRight (fw));
@@ -249,11 +343,12 @@ void PairField::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     const auto c = grip.toFloat().getCentre();
-    g.setColour (linking ? p.accent : p.textDim.withMultipliedAlpha (isEnabled() ? 1.0f : 0.4f));
+    g.setColour (linking ? p.accentText : isEnabled() ? p.textDim : faded (p.textDim, p.bar));
     // two small arrows: the link grip
     juce::Path a;
-    a.addTriangle (c.x - 3.5f, c.y - 2.0f, c.x + 3.5f, c.y - 2.0f, c.x, c.y - 6.5f);
-    a.addTriangle (c.x - 3.5f, c.y + 2.0f, c.x + 3.5f, c.y + 2.0f, c.x, c.y + 6.5f);
+    const float k = juce::jlimit (1.0f, 1.6f, (float) getHeight() / 26.0f);
+    a.addTriangle (c.x - 3.5f * k, c.y - 2.0f * k, c.x + 3.5f * k, c.y - 2.0f * k, c.x, c.y - 6.5f * k);
+    a.addTriangle (c.x - 3.5f * k, c.y + 2.0f * k, c.x + 3.5f * k, c.y + 2.0f * k, c.x, c.y + 6.5f * k);
     g.fillPath (a);
 }
 
@@ -349,27 +444,30 @@ void ChoiceButton::setIndex (int i)
     if (onUserChange) onUserChange();
 }
 
+juce::String ChoiceButton::getShownText() const
+{
+    const int i = getIndex();
+    juce::StringArray forms;
+    forms.addTokens (i < shortNames.size() ? shortNames[i] : param->choices[i], "|", {});
+    for (auto& f : forms)
+        if (textWidth (uiFont (fontHeight, isBold), f) <= (float) textRoom())
+            return f;
+    return forms[forms.size() - 1];
+}
+
 void ChoiceButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const auto& p = pal();
     getLookAndFeel().drawButtonBackground (g, *this, p.field, over, down);
-    const int i = getIndex();
-    const auto shown = i < shortNames.size() ? shortNames[i] : param->choices[i];
-    auto c = colourFor ? colourFor (i) : p.text;
-    g.setColour (c.withMultipliedAlpha (isEnabled() ? 1.0f : 0.4f));
-    const bool arrow = getWidth() >= 64;
-    const auto area = getLocalBounds().reduced (3, 0).withTrimmedRight (arrow ? 11 : 0);
-    // a narrow column gets a smaller font rather than squeezed or cut-off letters
-    float size = juce::jmin (14.0f, (float) getHeight() * 0.6f);
-    while (size > 10.0f && juce::GlyphArrangement::getStringWidth (uiFont (size), shown) > (float) area.getWidth())
-        size -= 0.5f;
-    g.setFont (uiFont (size));
-    g.drawText (shown, area, juce::Justification::centred, false);
-    if (arrow)
+    const auto c = colourFor ? colourFor (getIndex()) : p.text;
+    g.setColour (isEnabled() && ! dimmed ? c : faded (c, p.field));
+    g.setFont (uiFont (fontHeight, isBold));
+    drawLine (g, getShownText(), getLocalBounds().withTrimmedRight (getWidth() - 6 - textRoom()), juce::Justification::centred);
+    if (hasArrow())
     {
-        const float ax = (float) getWidth() - 9.0f, ay = (float) getHeight() * 0.5f;
+        const float k = fontHeight / 15.0f, ax = (float) getWidth() - 9.0f * k, ay = (float) getHeight() * 0.5f;
         juce::Path a;
-        a.addTriangle (ax - 3.5f, ay - 2.0f, ax + 3.5f, ay - 2.0f, ax, ay + 2.5f);
+        a.addTriangle (ax - 3.5f * k, ay - 2.0f * k, ax + 3.5f * k, ay - 2.0f * k, ax, ay + 2.5f * k);
         g.setColour (p.textDim);
         g.fillPath (a);
     }
@@ -435,10 +533,10 @@ void GearButton::paintButton (juce::Graphics& g, bool over, bool down)
 SaveOverlay::SaveOverlay (std::function<Result (const juce::String&, bool)> onSave, std::function<void()> onCancel)
     : save (std::move (onSave)), cancel (std::move (onCancel))
 {
-    title.setFont (uiFont (15.0f, true));
+    title.setFont (uiFont (15.5f, true));
     addAndMakeVisible (title);
 
-    nameEditor.setFont (uiFont (15.0f));
+    nameEditor.setFont (uiFont (15.5f));
     nameEditor.onReturnKey = [this] { pressSave(); };
     nameEditor.onTextChange = [this] { ask (ko (u8"프리셋 이름"), ko (u8"저장")); };      // another name: a new question
     nameEditor.onEscapeKey = [this] { cancel(); };
@@ -476,11 +574,13 @@ void SaveOverlay::pressSave()
     }
 }
 
+static constexpr int kBoxW = 420;
+
 void SaveOverlay::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     g.fillAll (p.overlayVeil);
-    auto box = getLocalBounds().withSizeKeepingCentre (360, 132).toFloat();
+    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, 132).toFloat();
     g.setColour (p.overlayBox);
     g.fillRoundedRectangle (box, 6.0f);
     g.setColour (p.line);
@@ -489,7 +589,7 @@ void SaveOverlay::paint (juce::Graphics& g)
 
 void SaveOverlay::resized()
 {
-    auto box = getLocalBounds().withSizeKeepingCentre (360, 132).reduced (16, 12);
+    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, 132).reduced (16, 12);
     title.setBounds (box.removeFromTop (24));
     box.removeFromTop (6);
     nameEditor.setBounds (box.removeFromTop (30));
@@ -505,9 +605,10 @@ void SaveOverlay::focus() { nameEditor.grabKeyboardFocus(); }
 //==============================================================================
 void TextLabel::paint (juce::Graphics& g)
 {
-    g.setColour ((colour ? colour() : pal().textDim).withMultipliedAlpha (isEnabled() ? 1.0f : 0.45f));
-    g.setFont (uiFont (fontSize, isBold));
-    g.drawText (text, getLocalBounds(), just, false);
+    const auto c = colour ? colour() : pal().textDim;
+    g.setColour (isEnabled() ? c : faded (c, pal().bar));
+    g.setFont (getFont());
+    drawLine (g, text, getLocalBounds(), just);
 }
 
 } // namespace fx

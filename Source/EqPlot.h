@@ -101,6 +101,7 @@ private:
     static float bandValueAt (const float* bands, float hz) noexcept;
     void drawCurves (juce::Graphics&);
     void drawHandles (juce::Graphics&);
+    void drawNote (juce::Graphics&, const juce::String&, float y, float size);
     void strokeCurve (juce::Graphics&, const std::vector<float>& db, juce::Colour, float thickness, const std::vector<float>* onlyWhereDiffers,
                       bool wantSame, bool dashed = false);
     void beginDrag (Part, int band, juce::Point<float> at, const juce::ModifierKeys&);
@@ -144,6 +145,7 @@ private:
     // masking
     float maskRt[2][kMaskBands] {}, maskHist[2][kMaskBands] {}, refDb[kMaskBands] {};
     bool maskValid = false;
+    juce::String maskNote;                            // what is missing for masking detection to show something
     juce::Image maskImage;
     std::vector<float> refCurve, refWork;             // the reference spectrum, dB on the analyzer scale per curve point
     std::vector<float> colPost, colPre;               // masking amount per pixel column, before the fine structure

@@ -15,7 +15,8 @@ struct Palette
     juce::Colour bg;                   // display and knob row
     juce::Colour bar;                  // top and bottom bars
     juce::Colour field;                // value boxes, buttons, combo boxes
-    juce::Colour line;                 // outlines, separators, grid
+    juce::Colour line;                 // outlines, separators
+    juce::Colour grid;                 // the lines behind the curves
     juce::Colour text, textDim;
     juce::Colour title;                // the plug-in name
     juce::Colour accent;               // knob arcs, Link slider fill
@@ -32,13 +33,24 @@ struct Palette
     juce::Colour meterWell, meterLow, meterHigh, meterClip;
     juce::Colour overlayVeil, overlayBox;
     juce::Colour nodes[6];
-    juce::Colour transient, tonal, both;        // the two streams and "same for both"
+    juce::Colour transient, tonal, both;        // the two streams and "same for both": curves, handles
+    juce::Colour transientText, tonalText;      // the same as text on bars and boxes
+    juce::Colour peakBar[2], rmsBar[2];         // the meters of the two streams
     juce::Colour maskLine;                      // masking detection: the reference spectrum, the title
     juce::Colour assign[4];                     // curves of bands assigned to Left, Right, Mid, Side
     juce::Colour gainChange;                    // dynamics gain-change meters
 
     juce::Colour node (int i) const noexcept { return nodes[(i % 6 + 6) % 6]; }
 };
+
+/** Contrast of two opaque colours as WCAG counts it, 1 .. 21. Text wants 4.5, a switched-off value or a line 3. */
+float contrastRatio (juce::Colour, juce::Colour) noexcept;
+/** Black or white, whichever reads better on a filled shape (it is never less than 4.5). */
+juce::Colour inkOn (juce::Colour background) noexcept;
+/** The preferred text colour where it can be read on this background, otherwise black or white. */
+juce::Colour readableOn (juce::Colour background, juce::Colour preferred) noexcept;
+/** For what is switched off: the colour taken towards its background, but not so far that it can no longer be read. */
+juce::Colour faded (juce::Colour, juce::Colour background) noexcept;
 
 const Palette& paletteFor (ThemeId) noexcept;
 const char* themeName (ThemeId) noexcept;

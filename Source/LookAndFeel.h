@@ -22,6 +22,15 @@ inline juce::Font uiFont (float height, bool bold = false)
     return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
 }
 
+/** One line of text at its true width. (Graphics::drawText leaves out the letters that do not fit, without a word: here
+    they are drawn, and the window test finds them outside of their place.) */
+void drawLine (juce::Graphics&, const juce::String&, juce::Rectangle<float> area, juce::Justification);
+inline void drawLine (juce::Graphics& g, const juce::String& t, juce::Rectangle<int> area, juce::Justification j) { drawLine (g, t, area.toFloat(), j); }
+inline float textWidth (const juce::Font& f, const juce::String& t) { return juce::GlyphArrangement::getStringWidth (f, t); }
+
+/** The font size of a button or list, where it is not the usual one. */
+inline void setFontHeight (juce::Component& c, float height) { c.getProperties().set ("fontHeight", height); }
+
 class FxLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -45,6 +54,9 @@ public:
     juce::Font getPopupMenuFont() override;
     void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY,
                        int buttonW, int buttonH, juce::ComboBox&) override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
+                            bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText,
+                            const juce::Drawable* icon, const juce::Colour* textColour) override;
 };
 
 } // namespace fx

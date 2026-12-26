@@ -37,6 +37,11 @@ inline void setPlainGesture (juce::RangedAudioParameter* p, float v)
 /** Begins an undo step from inside a component's mouseDown that makes an edit at once (see
     FxAudioProcessor::beginUserActionEarly(), which this calls: these widgets only know the parameters). */
 void beginEarlyUserAction (juce::AudioProcessor&);
+/** An edit made with the wheel. There is no mouse click to begin an undo step: a run of wheel steps on one control is one
+    of its own. lastAction belongs to the control (-1 to begin with). */
+void wheelEdit (juce::AudioProcessor&, int& lastAction, const std::function<void()>& edit);
+/** How far a wheel message turned the wheel: 1 = one notch of an ordinary wheel, upwards positive. */
+float wheelNotches (const juce::MouseWheelDetails&) noexcept;
 
 /** Opens a pop-up menu at the target (or at the mouse) in the target's look. A menu is a window of its own: shown the
     plain way it comes up in JUCE's default colours and font. */
@@ -48,15 +53,17 @@ juce::Component*& menuParentForTesting();
     keys with another choice, and the DAW may have a use of its own for these keys. Goes through all children. */
 void dropKeyboardFocus (juce::Component&);
 
-enum class Tint { Neutral, Transient, Tonal, Both };
-juce::Colour tintColour (Tint) noexcept;
+enum class Tint { Neutral, Transient, Tonal };
+juce::Colour tintText (Tint) noexcept;
 
 /** A value shown as text that is dragged like a slider.
-    Drag up / right to raise, Ctrl-drag for fine steps, double-click to type, Alt-click to reset. */
+    Drag up / right or turn the wheel to raise, with Ctrl in fine steps, double-click to type, Alt-click to reset.
+    With a partner the field stands for two parameters (the same setting of Transient and Tonal): both move by the same
+    amount on their scale, a typed value goes to both, and "1.40 / 0.70" is shown while they differ. */
 class ValueField : public juce::Component
 {
 public:
-    ValueField (juce::AudioProcessorValueTreeState&, const juce::String& paramID, Tint tint = Tint::Neutral);
+    ValueField (juce::AudioProcessorValueTreeState&, const juce::String& paramID, Tint tint = Tint::Neutral, const juce::String& partnerID = {});
     ~ValueField() override;
 
     void paint (juce::Graphics&) override;
@@ -65,13 +72,16 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    juce::RangedAudioParameter* getPartner() const noexcept { return partner; }
     juce::String getShownText() const;
     void setCompact (bool c) { compact = c; repaint(); }      // drop the unit to fit narrow columns
     void setDimmed (bool d) { if (dimmed != d) { dimmed = d; repaint(); } }
-    void setBoxed (bool b) { boxed = b; repaint(); }
+    void setFontHeight (float h) { fontHeight = h; repaint(); }
     void showEditor();
+    void endDrag();                                           // the control goes away under the mouse
     void commitText (const juce::String&);                    // what typing a value does (used by the UI test too)
     bool isEditing() const noexcept { return editor != nullptr; }
     juce::TextEditor* getEditor() const noexcept { return editor.get(); }
@@ -82,14 +92,22 @@ public:
 
 private:
     void closeEditor (bool apply);
+    void beginGesture();
+    void moveFrom (float norm, float partnerNorm, float delta);        // inside a gesture
+    void setBoth (float value, float partnerValue);                    // a complete change
+    juce::Font getFont (bool two) const;
 
     juce::RangedAudioParameter* param = nullptr;
+    juce::RangedAudioParameter* partner = nullptr;
     juce::AudioProcessor& processor;
     juce::ParameterAttachment attachment;
+    std::unique_ptr<juce::ParameterAttachment> partnerAttachment;
     Tint tint;
-    bool compact = false, dimmed = false, boxed = true, dragging = false;
-    float startNorm = 0.0f, startPx = 0.0f, lastPx = 0.0f;    // of the drag since Ctrl was last pressed or let go
+    bool compact = false, dimmed = false, dragging = false;
+    float fontHeight = 15.0f;
+    float startNorm = 0.0f, startPartner = 0.0f, startPx = 0.0f, lastPx = 0.0f;    // of the drag since Ctrl was last pressed or let go
     bool dragFine = false;
+    int wheelAction = -1;
     std::unique_ptr<juce::TextEditor> editor;
     juce::String textShown;                                   // what the text box opened with
 };
@@ -112,6 +130,8 @@ public:
     ValueField t, n;
     void setCompact (bool c) { t.setCompact (c); n.setCompact (c); }
     void setDimmed (bool d) { t.setDimmed (d); n.setDimmed (d); }
+    void setFontHeight (float h) { t.setFontHeight (h); n.setFontHeight (h); }
+    void setGripWidth (int w) { gripWidth = w; resized(); }   // 0: by the width of the whole
     void describe (const juce::String& what);                 // hint bar text: what this pair controls
     juce::Rectangle<int> getGripBounds() const noexcept { return grip; }
     void dragLinked (float deltaNorm);                        // from the values at the last beginLinked()
@@ -122,11 +142,13 @@ public:
 private:
     juce::AudioProcessor& processor;
     juce::Rectangle<int> grip;
+    int gripWidth = 0;
     float startT = 0.0f, startN = 0.0f, startPx = 0.0f, lastPx = 0.0f;
     bool linking = false, dragFine = false;
 };
 
-/** Button showing the current item of a choice parameter; a click opens the list. */
+/** Button showing the current item of a choice parameter; a click opens the list. A short name can have several forms,
+    "High Shelf|Hi Shelf": the first one that fits is shown. */
 class ChoiceButton : public juce::Button
 {
 public:
@@ -136,6 +158,9 @@ public:
     int getIndex() const;
     void setIndex (int);
     juce::PopupMenu createMenu() const;
+    juce::String getShownText() const;
+    void setValueFont (float height, bool bold) { fontHeight = height; isBold = bold; repaint(); }
+    void setDimmed (bool d) { if (dimmed != d) { dimmed = d; repaint(); } }
     std::function<juce::Colour (int)> colourFor;              // optional text colour per item
     std::function<bool (int)> itemEnabled;                    // optional
     std::function<void()> onUserChange;
@@ -144,6 +169,11 @@ private:
     juce::AudioParameterChoice* param = nullptr;
     juce::ParameterAttachment attachment;
     juce::StringArray shortNames;
+    float fontHeight = 15.0f;
+    bool isBold = false, dimmed = false;
+
+    int textRoom() const { return getWidth() - 6 - (hasArrow() ? juce::roundToInt (fontHeight * 0.75f) : 0); }
+    bool hasArrow() const { return getWidth() >= 64; }
 };
 
 /** Toggle button bound to a bool parameter. */
@@ -194,10 +224,12 @@ private:
 class TextLabel : public juce::Component
 {
 public:
-    TextLabel (const juce::String& t = {}, float size = 12.5f, bool bold = true, juce::Justification j = juce::Justification::centredLeft)
+    TextLabel (const juce::String& t = {}, float size = 14.5f, bool bold = true, juce::Justification j = juce::Justification::centredLeft)
         : text (t), fontSize (size), isBold (bold), just (j) { setInterceptsMouseClicks (false, false); }
     void paint (juce::Graphics&) override;
     void setText (const juce::String& t) { if (t != text) { text = t; repaint(); } }
+    void setFontSize (float size, bool bold) { fontSize = size; isBold = bold; repaint(); }
+    juce::Font getFont() const { return uiFont (fontSize, isBold); }
     const juce::String& getText() const noexcept { return text; }
     std::function<juce::Colour()> colour;                     // default: dim text
 

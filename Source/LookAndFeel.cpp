@@ -3,6 +3,24 @@
 namespace fx
 {
 
+void drawLine (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> area, juce::Justification j)
+{
+    const auto font = g.getCurrentFont();
+    juce::GlyphArrangement a;
+    a.addLineOfText (font, text, 0.0f, 0.0f);
+    a.justifyGlyphs (0, a.getNumGlyphs(), area.getX(), area.getY(), area.getWidth(), area.getHeight(), j);
+    a.draw (g);
+}
+
+namespace
+{
+    float fontHeightOf (const juce::Component& c, float usual)
+    {
+        const auto* own = c.getProperties().getVarPointer ("fontHeight");
+        return own != nullptr ? (float) *own : usual;
+    }
+}
+
 FxLookAndFeel::FxLookAndFeel()
 {
     setDefaultSansSerifTypefaceName (uiTypefaceName());
@@ -140,10 +158,12 @@ void FxLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, co
 // Malgun Gothic: buttons and labels draw their text at its true width instead
 void FxLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
 {
+    const bool on = b.getToggleState();
+    const auto back = b.findColour (on ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId);
+    const auto text = readableOn (back, b.findColour (on ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId));
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
-                  .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
-    g.drawText (b.getButtonText(), b.getLocalBounds().reduced (2, 0), juce::Justification::centred, false);
+    g.setColour (b.isEnabled() ? text : faded (text, back));
+    drawLine (g, b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
 }
 
 void FxLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
@@ -152,7 +172,8 @@ void FxLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
     if (! label.isBeingEdited())
     {
         const float alpha = label.isEnabled() ? 1.0f : 0.5f;
-        g.setColour (label.findColour (juce::Label::textColourId).withMultipliedAlpha (alpha));
+        const auto text = label.findColour (juce::Label::textColourId);
+        g.setColour (label.isEnabled() ? text : faded (text, pal().field));
         g.setFont (getLabelFont (label));
         const auto area = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
         g.drawText (label.getText(), area, label.getJustificationType(), true);
@@ -172,8 +193,8 @@ void FxLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& labe
     label.setMinimumHorizontalScale (1.0f);
 }
 
-juce::Font FxLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return uiFont (juce::jmin (14.5f, (float) h * 0.6f), true); }
-juce::Font FxLookAndFeel::getComboBoxFont (juce::ComboBox& b) { return uiFont (juce::jmin (14.5f, (float) b.getHeight() * 0.6f)); }
+juce::Font FxLookAndFeel::getTextButtonFont (juce::TextButton& b, int h) { return uiFont (fontHeightOf (b, juce::jmin (15.0f, (float) h * 0.66f)), true); }
+juce::Font FxLookAndFeel::getComboBoxFont (juce::ComboBox& b) { return uiFont (fontHeightOf (b, 15.0f)); }
 juce::Font FxLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font FxLookAndFeel::getPopupMenuFont() { return uiFont (15.5f); }
 
@@ -190,6 +211,16 @@ void FxLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool
     arrow.addTriangle (ax - 4.0f, ay - 2.0f, ax + 4.0f, ay - 2.0f, ax, ay + 3.0f);
     g.setColour (box.findColour (juce::ComboBox::arrowColourId));
     g.fillPath (arrow);
+}
+
+// JUCE draws an item that cannot be chosen (the version in the settings menu) at half strength: hard to read
+void FxLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
+                                       bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText,
+                                       const juce::Drawable* icon, const juce::Colour* textColour)
+{
+    const auto dim = pal().textDim;
+    LookAndFeel_V4::drawPopupMenuItem (g, area, isSeparator, true, isActive && isHighlighted, isTicked, hasSubMenu, text, shortcutKeyText, icon,
+                                       isActive ? textColour : &dim);
 }
 
 } // namespace fx

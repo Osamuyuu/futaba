@@ -12,7 +12,7 @@ public:
     explicit GlobalDynPanel (FxAudioProcessor&);
     void paint (juce::Graphics&) override;
     void resized() override;
-    static constexpr int kWidth = 268, kHeight = 232;
+    static constexpr int kWidth = 276, kHeight = 232;
 
     ChoiceButton routing, key;
     PairField thresh, knee, ratio, attack, release;

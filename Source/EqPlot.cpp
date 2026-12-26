@@ -1036,8 +1036,9 @@ void EqPlot::drawCurves (juce::Graphics& g)
 juce::Point<float> EqPlot::handlePos (int band, int s) const
 {
     const auto& r = refs[band];
-    const float y = juce::jlimit (graph.getY() + 4.0f, graph.getBottom() - 4.0f, yForGain (r.gain (s)));
-    return { xForFreq (plainValue (r.freq[s])), y };
+    // at the edge the whole handle stays in sight, its number too
+    const auto room = graph.reduced (handleR() + (simple ? 6.0f : 2.0f));
+    return room.getConstrainedPoint ({ xForFreq (plainValue (r.freq[s])), yForGain (r.gain (s)) });
 }
 
 juce::Point<float> EqPlot::tabPos (int band, int s) const

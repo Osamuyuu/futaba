@@ -4,6 +4,11 @@ rem Futaba VST3 installer: copies the Futaba.vst3 folder next to this file into 
 set "SRC=%~dp0Futaba.vst3"
 set "DST=%CommonProgramW6432%\VST3\Futaba.vst3"
 set "DLL=Contents\x86_64-win\Futaba.vst3"
+rem the elevation below gets this file's path from the environment, not pasted into the PowerShell command
+rem (a ' in the path would end the PowerShell string there)
+set "FUTABA_SELF=%~f0"
+rem set while the outcome depends on a copy that was started with administrator rights
+set "ASKED="
 
 if not exist "%SRC%\%DLL%" (
     echo [FAIL] Futaba.vst3 folder not found next to this file.
@@ -14,16 +19,32 @@ rem "/elevated" marks the copy of this script that was started with administrato
 rem straight to the copying. It never asks again, so a PC where the check cannot succeed gets one prompt, not a chain.
 if /i "%~1"=="/elevated" goto :copy
 
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Asking for administrator permission - click "Yes" in the Windows prompt...
-    powershell -NoProfile -Command "try { Start-Process -FilePath '%~f0' -ArgumentList '/elevated' -Verb RunAs -Wait -ErrorAction Stop } catch { Write-Host ('  reason: ' + $_.Exception.Message); exit 1 }"
-    if errorlevel 1 (
-        echo [FAIL] Administrator permission was not granted. Nothing was installed.
-        goto :end
-    )
-    goto :verify
+rem Administrator already? fltmc only runs with administrator rights.
+fltmc >nul 2>&1
+if not errorlevel 1 goto :copy
+
+rem Windows starts a .bat as administrator with the command line cmd /C "path". cmd takes those quotes off again if the path
+rem has no blank or has one of its special characters, and from some folders the copy with administrator rights then never
+rem starts, without a word: with & or ^ anywhere in the path, with ( , ; = if it has no blank, with @ if it has one.
+for /f "tokens=1* delims=&^" %%a in ("%FUTABA_SELF%") do if not "%%b"=="" goto :badpath
+for /f "tokens=1* delims= " %%a in ("%FUTABA_SELF%") do if "%%b"=="" (set "BAD=(,;=") else (set "BAD=@")
+for /f "tokens=1* delims=%BAD%" %%a in ("%FUTABA_SELF%") do if not "%%b"=="" goto :badpath
+
+echo Asking for administrator permission - click "Yes" in the Windows prompt...
+set "ASKED=1"
+powershell -NoProfile -Command "try { Start-Process -FilePath $env:FUTABA_SELF -ArgumentList '/elevated' -Verb RunAs -Wait -ErrorAction Stop } catch { Write-Host ('  reason: ' + $_.Exception.Message); exit 1 }"
+if errorlevel 1 (
+    echo [FAIL] Administrator permission was not granted. Nothing was installed.
+    goto :end
 )
+goto :verify
+
+:badpath
+echo [FAIL] Windows cannot start this file as administrator from this folder. Nothing was installed.
+echo        One of these characters in the path is in the way: ^& ^^ ^( , ; = @
+echo        "%FUTABA_SELF%"
+echo        Move this folder to a simple place such as C:\Futaba and run it again.
+goto :end
 
 :copy
 rem What is installed now is the Futaba.vst3 folder or, from another way of installing, one file of that name.
@@ -48,6 +69,7 @@ if exist "%DST%\%DLL%" goto :compare
 rem no plug-in file in place: one file named Futaba.vst3 that could not be removed, or nothing was copied
 if exist "%DST%" if not exist "%DST%\" goto :inuse
 echo [FAIL] Not found after install: %DST%
+echo        Move this folder to a simple place such as C:\Futaba and run it again.
 goto :end
 :compare
 fc /b "%SRC%\%DLL%" "%DST%\%DLL%" >nul 2>&1
@@ -55,6 +77,8 @@ if not errorlevel 1 goto :ok
 :inuse
 echo [FAIL] The installed Futaba could not be replaced - it is in use.
 echo        Close Studio One and any other program that has Futaba loaded, then run this again.
+if defined ASKED echo        If no program has Futaba open: Windows may not have started the administrator step from this folder.
+if defined ASKED echo        Move this folder to a simple place such as C:\Futaba and run it again.
 goto :end
 :ok
 echo [OK] Installed: %DST%

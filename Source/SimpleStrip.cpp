@@ -82,7 +82,7 @@ SimpleStrip::SimpleStrip (FxAudioProcessor& p) : proc (p)
     onButton.onClick = [this] { toggle (shown); };
     setHint (onButton, ko (u8"On / Off — 고른 밴드를 켜고 끕니다 (꺼도 값은 남습니다)"));
     addAndMakeVisible (onButton);
-    show (1);
+    show (2);
 }
 
 void SimpleStrip::toggle (int b) { setPlainGesture (refs[b].on, refs[b].isOn() ? 0.0f : 1.0f); }

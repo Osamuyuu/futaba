@@ -140,7 +140,7 @@ private:
     juce::RangedAudioParameter* pAn[6] {};
 
     bool simple = false;
-    int chosen = 1;
+    int chosen = 2;                                   // (a Peak)
     float simpleRange = 12.0f;                        // +- dB of the Simple view's graph
 
     juce::Rectangle<float> graph;

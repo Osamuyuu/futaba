@@ -1432,14 +1432,18 @@ void EqPlot::mouseDown (const juce::MouseEvent& e)
     }
     if (band < 0)
     {
-        // empty spot: switch the next unused band on right here (in the Simple view the one that is chosen, if it is off)
+        // empty spot: switch the next unused band on right here. In the Simple view the one that is chosen, if it is off;
+        // then those that are a Peak to begin with, which move what is under the mouse and not everything beside it.
         if (! graph.contains (e.position) || e.mods.isAltDown())
             return;
         if (simple && isNumbered (chosen) && ! refs[chosen].isOn())
             band = chosen;
-        for (int b = 1; b <= 6 && band < 0; ++b)
+        for (int i = 0; i < 6 && band < 0; ++i)
+        {
+            const int b = 1 + (simple ? (i + 1) % 6 : i);
             if (! refs[b].isOn())
                 band = b;
+        }
         if (band < 0)
             return;
         const auto& r = refs[band];

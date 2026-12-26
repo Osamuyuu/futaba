@@ -482,6 +482,14 @@ struct ViewTests
         w.proc.undo();
         w.tick();
         check1 ("  one Undo takes it back", w.get (made, "on") < 0.5f);
+        check ("  it is a Peak: it moves what is under the mouse", w.get (made, "type"), (float) Peak, 0.0f);
+        String order;
+        for (const float hz : { 100.0f, 260.0f, 680.0f, 1800.0f, 4600.0f, 40.0f })      // (each beside the curves of those before)
+        {
+            click (w, plot, { plot.xForFreq (hz), plot.yForGain (10.0f) });
+            order << plot.getChosen();
+        }
+        check1 ("  one click after the other: the shelves come last (" + order + ")", order == "234561");
 
         showcase (w);
         // which band: the graph and the row are one

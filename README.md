@@ -1,19 +1,40 @@
 # Futaba — EQ for the transient and tonal parts of a sound (VST3 / AU)
 
-![Futaba](docs/screenshot.png)
-![Futaba, Dark theme](docs/screenshot_dark.png)
-![Futaba, Delta and Match](docs/screenshot_delta.png)
-![Futaba, masking detection](docs/screenshot_masking.png)
-![Futaba, masking detection, Dark theme](docs/screenshot_masking_dark.png)
+소리를 **순간적인 부분**(Transient — 어택, 타격음, 자음)과 **지속되는 부분**(Tonal — 울림, 음정)으로 나눠 따로 EQ하는 플러그인입니다.
 
-**Futaba** (双葉) splits the incoming audio into a **Transient** stream (what changes quickly: attacks, hits,
-consonants) and a **Tonal** stream (what stays: pitch, ring, sustain) and gives each its own EQ, dynamics and
-panning. "More thud on the kick without more boom", "tame the sibilance but leave the tone" become one band.
-The two streams always add up to the input exactly, so with nothing dialled in the plug-in is transparent.
+![Futaba, Simple view](docs/screenshot_simple.png)
 
-- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
-- Version 1.1.1 · built with [JUCE](https://juce.com) 9 · 64-bit internal processing · latency 3584 samples at 44.1 / 48 kHz
-  (host-compensated; *Tracking Bypass* removes it from every instance at once)
+## 한눈에 보기
+
+초록은 언제나 Transient, 파랑은 언제나 Tonal입니다.
+
+| 컨트롤 | 하는 일 | 언제 만지나 |
+|---|---|---|
+| **그래프** | 빈 곳을 클릭하면 밴드가 생김. 번호를 드래그하면 주파수와 크기가 바뀜 | 거의 모든 작업을 여기서 |
+| **Band** (HP 1–6 LP) | 아래 줄에서 만질 밴드 고르기. 고른 것을 한 번 더 누르면 켜고 끔 | 이미 있는 밴드를 다시 고칠 때 |
+| **Type** | 밴드 모양 (Peak = 한 곳만, Shelf = 한쪽 전체 …) | 넓게 올릴지, 한 곳만 깎을지 정할 때 |
+| **Freq** | 건드릴 주파수 | 거슬리는 자리를 찾을 때 |
+| **Transient** (초록) | 순간적인 소리만 올리거나 내림 | 킥의 어택을 살릴 때, 치찰음을 누를 때 |
+| **Tonal** (파랑) | 지속되는 소리만 올리거나 내림 | 킥의 붕붕거림, 방 울림을 줄일 때 |
+| **Q** | 건드릴 폭. 클수록 좁게 | 옆 대역까지 같이 변할 때 |
+| **On / Off** | 고른 밴드를 켜고 끔. 꺼도 값은 남음 | 그 밴드가 있을 때와 없을 때를 비교할 때 |
+| **Solo** | Transient만, 또는 Tonal만 듣기 | 소리가 어떻게 나뉘었는지 확인할 때 |
+| **Output** | Transient와 Tonal 각각의 크기 | EQ 없이 어택과 울림의 비율만 바꿀 때 |
+| **Source** | 소리 종류에 맞춘 나누기 | 플러그인을 꽂고 제일 먼저 |
+| **Bypass** | 전체를 끄고 원래 소리 듣기 | 정말 좋아졌는지 확인할 때 |
+| **Simple / Full** | 이 화면과 모든 설정이 있는 화면 전환. 소리는 그대로 | 다이내믹스, Pan, Masking이 필요할 때 |
+
+HP와 LP를 고르면 Type 자리가 **Slope**(기울기)로 바뀌고, 초록·파랑 상자에서 Transient와 Tonal을 깎을 주파수를 따로 정합니다.
+
+## 이렇게 쓰세요
+
+1. **Source**에서 들어오는 소리와 맞는 것을 고릅니다 (Drums, Vocal, Bass …).
+2. 그래프에서 고치고 싶은 자리를 누른 채 위로 드래그하면 커지고, 아래로 드래그하면 작아집니다.
+3. 한쪽만 바꾸고 싶으면 번호 위아래의 작은 화살표를 드래그합니다. 초록은 순간적인 소리만, 파랑은 지속되는 소리만 움직입니다.
+
+예: 킥이 물렁하면 60–80 Hz에서 초록만 올립니다. 붕붕거리면 같은 자리에서 파랑만 내립니다.
+
+어디든 마우스를 올리면 맨 아래 줄에 설명이 나옵니다. 오른쪽 위에 `Full (3)`처럼 숫자가 붙으면, 이 화면에 보이지 않는 설정 세 개가 소리나 화면을 바꾸고 있다는 뜻입니다. 그 위에 마우스를 올리면 무엇인지 나옵니다.
 
 ## 다운로드 / Download
 
@@ -33,6 +54,29 @@ first blocked attempt.
 
 사용법(한국어): [Windows](packaging/windows/사용법.txt) · [macOS](packaging/mac/사용법.txt)
 
+## Full view
+
+`Full`을 누르면 모든 컨트롤이 나옵니다. 어느 화면을 쓰는지는 이 컴퓨터에 기억됩니다.
+
+![Futaba, Full view](docs/screenshot.png)
+
+**Futaba** (双葉) splits the incoming audio into a **Transient** stream (what changes quickly: attacks, hits,
+consonants) and a **Tonal** stream (what stays: pitch, ring, sustain) and gives each its own EQ, dynamics and
+panning. "More thud on the kick without more boom", "tame the sibilance but leave the tone" become one band.
+The two streams always add up to the input exactly, so with nothing dialled in the plug-in is transparent.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
+- Version 1.2.0 · built with [JUCE](https://juce.com) 9 · 64-bit internal processing · latency 3584 samples at 44.1 / 48 kHz
+  (host-compensated; *Tracking Bypass* removes it from every instance at once)
+
+| Simple, Dark | Full, Dark |
+|---|---|
+| ![Simple view, Dark theme](docs/screenshot_simple_dark.png) | ![Full view, Dark theme](docs/screenshot_dark.png) |
+
+| Delta | Masking | Masking, Dark |
+|---|---|---|
+| ![Delta: only what the plug-in changes](docs/screenshot_delta.png) | ![Masking detection](docs/screenshot_masking.png) | ![Masking detection, Dark theme](docs/screenshot_masking_dark.png) |
+
 ## 기능 / Features
 
 | | |
@@ -48,7 +92,7 @@ first blocked attempt.
 | Listening | *Delta*: only what the plug-in changes (output − input). *Match*: shows how much the plug-in changes the loudness (K-weighted, last 3 s) and takes it out of the Output gains with one click, so bypass comparisons are level-matched |
 | Bypass | Plug-in (latency-compensated), EQ only, Tracking Bypass (all instances in the session, latency 0) |
 | Presets | factory presets, user presets in `Documents/Futaba/Presets`, save to / load from / import a file, A/B (sound settings only, kept with the session), undo / redo |
-| Look | Sakura (white & pink, the default) or Dark, UI scale 75–200 %, resizable; green = Transient, blue = Tonal, one colour where both agree; Korean hint bar |
+| Look | Simple view (the graph and one row of large controls for the chosen band) or Full view, Sakura (white & pink, the default) or Dark, UI scale 75–200 %, resizable; green = Transient, blue = Tonal, one colour where both agree; Korean hint bar |
 
 ## How it works
 
@@ -87,10 +131,23 @@ against the delayed input, what goes to which stream, response of every filter t
 formulas, static curves and timing of the dynamics, key sources, panning and channel assignment, tracking
 bypass (also with 34 instances, switched while the audio runs), masking detection between two instances, Delta and the Level Match reading against the BS.1770
 K-weighting, state, parameter jumps, typed values and value texts, extremes, NaN / infinite input, clips behind a high
-pass, sample rates and speed. `tools/UiShot.cpp` renders the editor and runs the interaction tests without putting a
-window on the desktop. `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a
+pass, sample rates and speed. `tools/UiShot.cpp` renders the editor in both views, measures its texts and runs the interaction
+tests without putting a window on the desktop. `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a
 temporary folder. CI runs the first two on macOS (VST3 and AU, plus `auval`; an Intel runner, so the x86_64 half of the
 universal build) and all three on Windows, and publishes a release only after both platforms have passed.
+
+## Changes in 1.2.0
+
+- New: a *Simple* view, which is what opens first: the graph, one row of large controls for the chosen band, Solo and
+  Output, each with a few words on what it does. The switch `Simple | Full` is beside the settings button and is
+  remembered per computer. Settings that only the Full view shows and that have an effect are counted on it, `Full (3)`,
+  and listed in the hint bar; Solo, Delta and the bypasses light a mark that ends them with one click.
+- Both views are easier to read: no text below 14 px, at least 4.5:1 against its background (values that are switched
+  off 3:1), thicker curves, clearer meters and clip lamps. The Full view keeps its arrangement.
+- The mouse wheel turns the value boxes too.
+- `tools/UiShot.cpp` measures every text of both views in both themes: size, contrast, nothing cut off or over
+  something else at any scale and window size.
+- The sound, the parameters, sessions and presets are those of 1.1.1.
 
 ## Changes in 1.1.1
 

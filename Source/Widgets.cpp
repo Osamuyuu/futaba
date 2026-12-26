@@ -495,6 +495,54 @@ ParamToggle::ParamToggle (juce::AudioProcessorValueTreeState& s, const juce::Str
 }
 
 //==============================================================================
+ViewSwitch::ViewSwitch()
+{
+    for (auto* b : { &simple, &full })
+    {
+        b->onClick = [this, b] { if (onChoose) onChoose (b->isLeft); };
+        addAndMakeVisible (*b);
+    }
+}
+
+void ViewSwitch::resized()
+{
+    auto r = getLocalBounds();
+    simple.setBounds (r.removeFromLeft (r.getWidth() * 9 / 20));      // (the other one needs room for its number)
+    full.setBounds (r);
+}
+
+void ViewSwitch::setState (bool simpleView, int hidden)
+{
+    const auto text = simpleView && hidden > 0 ? "Full (" + juce::String (hidden) + ")" : juce::String ("Full");
+    if (simple.getToggleState() == simpleView && full.getToggleState() != simpleView && full.text == text)
+        return;
+    simple.setToggleState (simpleView, juce::dontSendNotification);
+    full.setToggleState (! simpleView, juce::dontSendNotification);
+    full.text = text;
+    full.marked = hidden > 0;
+    repaint();
+}
+
+void ViewSwitch::Half::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto& p = pal();
+    const bool lit = getToggleState();
+    auto c = lit ? p.buttonOn : p.field;
+    if (over || down)
+        c = p.light ? c.interpolatedWith (p.accent, down ? 0.28f : 0.14f) : c.brighter (down ? 0.15f : 0.07f);
+    const auto r = getLocalBounds().toFloat().reduced (0.5f).withTrimmedRight (isLeft ? -0.5f : 0.0f).withTrimmedLeft (isLeft ? 0.0f : -0.5f);
+    juce::Path shape;
+    shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 4.0f, 4.0f, isLeft, ! isLeft, isLeft, ! isLeft);
+    g.setColour (c);
+    g.fillPath (shape);
+    g.setColour (p.line);
+    g.strokePath (shape, juce::PathStrokeType (1.0f));
+    g.setColour (readableOn (c, lit ? p.buttonOnText : marked ? p.accentText : p.text));
+    g.setFont (uiFont (18.0f, true));
+    drawLine (g, text, getLocalBounds(), juce::Justification::centred);
+}
+
+//==============================================================================
 namespace
 {
     juce::Path makeGear (float cx, float cy, float outerR)

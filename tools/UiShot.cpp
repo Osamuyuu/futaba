@@ -156,6 +156,7 @@ int main (int mainArgc, char* mainArgv[])
     auto* ed = dynamic_cast<FxAudioProcessorEditor*> (edOwner.get());
     auto& view = ed->getView();
     auto& plot = view.plot;
+    { SharedResourcePointer<ThemeManager>()->setSimple (false); }      // everything down to "the two views" is about the Full one
 
     int audioPos = 0;
     auto runAudio = [&] (double seconds, FxAudioProcessor* second = nullptr, float gainA = 1.0f)

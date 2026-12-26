@@ -59,8 +59,8 @@ const char* themeName (ThemeId) noexcept;
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
-/** The saved theme choice, shared by all open editors through juce::SharedResourcePointer.
-    The first editor to open loads the choice; setTheme() applies it to every open editor and saves it
+/** The saved choices of theme, UI scale and view, shared by all open editors through juce::SharedResourcePointer.
+    The first editor to open loads them; each setter applies its choice to every open editor and saves it
     (Windows: %APPDATA%\<Name>\<Name>.settings, macOS: ~/Library/Application Support/<Name>/<Name>.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
 {
@@ -70,6 +70,8 @@ public:
     void setTheme (ThemeId);
     void setScale (float);                 // UI scale, 0.75 .. 2
     float getScale() const noexcept { return scale; }
+    void setSimple (bool);                 // the Simple view or the Full one
+    bool isSimple() const noexcept { return simple; }
 
     static ThemeId loadSaved();        // Sakura unless Dark was picked
     static juce::File getSettingsFile();
@@ -77,6 +79,7 @@ public:
 
 private:
     float scale = 1.0f;
+    bool simple = true;                // unless Full was picked
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)
 };
 

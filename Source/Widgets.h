@@ -79,6 +79,7 @@ public:
     juce::String getShownText() const;
     void setCompact (bool c) { compact = c; repaint(); }      // drop the unit to fit narrow columns
     void setDimmed (bool d) { if (dimmed != d) { dimmed = d; repaint(); } }
+    bool isDimmed() const noexcept { return dimmed; }
     void setFontHeight (float h) { fontHeight = h; repaint(); }
     void showEditor();
     void endDrag();                                           // the control goes away under the mouse
@@ -161,6 +162,7 @@ public:
     juce::String getShownText() const;
     void setValueFont (float height, bool bold) { fontHeight = height; isBold = bold; repaint(); }
     void setDimmed (bool d) { if (dimmed != d) { dimmed = d; repaint(); } }
+    bool isDimmed() const noexcept { return dimmed; }
     std::function<juce::Colour (int)> colourFor;              // optional text colour per item
     std::function<bool (int)> itemEnabled;                    // optional
     std::function<void()> onUserChange;
@@ -183,6 +185,27 @@ public:
     ParamToggle (juce::AudioProcessorValueTreeState&, const juce::String& paramID, const juce::String& text);
 private:
     juce::AudioProcessorValueTreeState::ButtonAttachment attachment;
+};
+
+/** Simple | Full: one button in two halves, the view in use lit. While something is set that only the Full view shows, its
+    half says how many settings that are: "Full (3)". */
+class ViewSwitch : public juce::Component
+{
+public:
+    ViewSwitch();
+    void resized() override;
+    void setState (bool simpleView, int hiddenSettings);
+    std::function<void (bool simple)> onChoose;
+
+    struct Half : public juce::Button
+    {
+        explicit Half (bool leftHalf) : juce::Button (leftHalf ? "Simple" : "Full"), isLeft (leftHalf), text (getName()) {}
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+        const bool isLeft;
+        juce::String text;
+        bool marked = false;                                  // the count is there: in the accent colour
+    };
+    Half simple { true }, full { false };
 };
 
 /** Settings (gear) button. */

@@ -9,7 +9,6 @@ namespace
 {
     constexpr float kMinHz = 20.0f, kMaxHz = 20000.0f;
     constexpr float kAnTop = 0.0f, kAnBottom = -96.0f;      // analyzer scale, dBFS
-    constexpr float kHandleR = 10.0f, kRangeR = 6.5f, kTabOffset = 16.0f;
     const float kZoomRanges[4] = { 6.0f, 12.0f, 18.0f, 30.0f };
     const char* const kGroupNames[6] = { "Main", "Mid", "Side", "Left", "Right", "View All" };
 }
@@ -101,7 +100,7 @@ void EqPlot::themeChanged()
 }
 
 //==============================================================================
-float EqPlot::rangeDb() const { return kZoomRanges[juce::jlimit (0, 3, proc.uiZoom)]; }
+float EqPlot::rangeDb() const { return simple ? simpleRange : kZoomRanges[juce::jlimit (0, 3, proc.uiZoom)]; }
 float EqPlot::xForFreq (float hz) const
 {
     return graph.getX() + graph.getWidth() * std::log (juce::jlimit (kMinHz, kMaxHz, hz) / kMinHz) / std::log (kMaxHz / kMinHz);
@@ -118,7 +117,7 @@ float EqPlot::analyzerY (float dbfs) const
 }
 float EqPlot::scaleFor (int s) const { return plainValue (pScale[s]) * 0.01f; }
 
-void EqPlot::fitZoom()
+float EqPlot::neededRange() const
 {
     float need = 3.0f;
     for (auto& r : refs)
@@ -133,11 +132,47 @@ void EqPlot::fitZoom()
                 need = juce::jmax (need, std::abs (g + plainValue (r.r[s])));
         }
     }
+    return need * 1.12f;
+}
+
+void EqPlot::fitZoom()
+{
+    const float need = neededRange();
     int z = 3;
     for (int i = 0; i < 4; ++i)
-        if (kZoomRanges[i] >= need * 1.12f) { z = i; break; }
+        if (kZoomRanges[i] >= need) { z = i; break; }
     proc.uiZoom = z;
     repaint();
+}
+
+void EqPlot::setSimple (bool s)
+{
+    simple = s;
+    if (simple)
+        chooseOneThatIsOn();
+    simpleRange = 12.0f;
+    layoutChildren();
+    repaint();
+}
+
+void EqPlot::choose (int band)
+{
+    band = juce::jlimit (0, kNumBands - 1, band);
+    if (band == chosen)
+        return;
+    chosen = band;
+    repaint();
+    if (onChosen)
+        onChosen (band);
+}
+
+void EqPlot::chooseOneThatIsOn()
+{
+    if (refs[chosen].isOn())
+        return;
+    for (int b : { 1, 2, 3, 4, 5, 6, kBandHP, kBandLP })
+        if (refs[b].isOn())
+            return choose (b);
 }
 
 int EqPlot::groupOf (int band) const
@@ -166,7 +201,7 @@ void EqPlot::resized() { layoutChildren(); }
 
 void EqPlot::layoutChildren()
 {
-    const bool mask = pMaskOn->getValue() > 0.5f;
+    const bool mask = maskShown();
     auto r = getLocalBounds();
     if (mask)
     {
@@ -197,9 +232,10 @@ void EqPlot::layoutChildren()
         nameEdit.setVisible (nw > 60);
     }
     maskStrip.setVisible (mask);
-    graph = r.toFloat().withTrimmedLeft (38.0f).withTrimmedRight (40.0f).withTrimmedTop (8.0f).withTrimmedBottom (20.0f);
+    graph = simple ? r.toFloat().withTrimmedLeft (44.0f).withTrimmedRight (14.0f).withTrimmedTop (10.0f).withTrimmedBottom (26.0f)
+                   : r.toFloat().withTrimmedLeft (38.0f).withTrimmedRight (40.0f).withTrimmedTop (8.0f).withTrimmedBottom (20.0f);
 
-    const bool groups = anyAssigned();
+    const bool groups = ! simple && anyAssigned();
     groupBar.setVisible (groups);
     if (groups)
     {
@@ -442,7 +478,7 @@ void EqPlot::referenceMenuChosen (int r)
 
 void EqPlot::updateMasking (bool fresh, float dt)
 {
-    const bool on = pMaskOn->getValue() > 0.5f;
+    const bool on = maskShown();
     maskValid = false;
     if (! on)
         return;
@@ -584,16 +620,23 @@ void EqPlot::updateMaskDetail (bool fresh, float dt)
 
 void EqPlot::tick (bool fresh, float dt)
 {
-    const bool maskOn = pMaskOn->getValue() > 0.5f;
-    if (maskOn != maskStrip.isVisible() || anyAssigned() != groupBar.isVisible())
+    const bool maskOn = maskShown();
+    if (maskOn != maskStrip.isVisible() || (! simple && anyAssigned()) != groupBar.isVisible())
         layoutChildren();
+    if (simple && drag.band < 0)            // (the scale stays as it is while something is dragged on it)
+    {
+        const float need = neededRange();
+        const float fit = need <= 12.0f ? 12.0f : need <= 18.0f ? 18.0f : 30.0f;
+        if (fit > simpleRange || need < fit * 0.95f)
+            simpleRange = fit;
+    }
 
     // a band just assigned to a channel: focus its curve group, as the selector would
     for (int b = 0; b < kNumBands; ++b)
     {
         const int grp = groupOf (b);
         auto& last = lastGroup[b];
-        if (last >= 0 && grp != last && grp != 0 && refs[b].isOn() && proc.isStereo())
+        if (! simple && last >= 0 && grp != last && grp != 0 && refs[b].isOn() && proc.isStereo())
             proc.uiCurveGroup = grp;
         last = grp;
     }
@@ -626,7 +669,8 @@ void EqPlot::drawGrid (juce::Graphics& g)
     const auto& p = pal();
     g.setColour (p.bg);
     g.fillRect (getLocalBounds());
-    g.setFont (uiFont (14.0f));
+    const float size = simple ? 17.0f : 14.0f;
+    g.setFont (uiFont (size));
 
     const float freqs[] = { 20, 30, 40, 50, 60, 80, 100, 200, 300, 400, 500, 600, 800, 1000, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 20000 };
     for (float f : freqs)
@@ -639,7 +683,7 @@ void EqPlot::drawGrid (juce::Graphics& g)
         {
             g.setColour (p.textDim);
             const juce::String t = f >= 1000 ? juce::String (juce::roundToInt (f / 1000)) + "k" : juce::String (juce::roundToInt (f));
-            drawLine (g, t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 2.0f, 40.0f, 17.0f), juce::Justification::centred);
+            drawLine (g, t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 2.0f, 40.0f, size + 4.0f), juce::Justification::centred);
         }
     }
     const float range = rangeDb(), step = range / 3.0f;
@@ -652,7 +696,7 @@ void EqPlot::drawGrid (juce::Graphics& g)
         drawLine (g, (db > 0 ? "+" : "") + juce::String (juce::roundToInt (db)), juce::Rectangle<float> (0.0f, y - 9.0f, graph.getX() - 6.0f, 18.0f),
                   juce::Justification::centredRight);
     }
-    if (pAn[0]->getValue() > 0.5f)
+    if (pAn[0]->getValue() > 0.5f && ! simple)
     {
         g.setColour (p.textDim);
         for (float db = -12.0f; db >= -84.0f; db -= 12.0f)
@@ -723,7 +767,7 @@ void EqPlot::drawNote (juce::Graphics& g, const juce::String& text, float y, flo
 void EqPlot::drawMasking (juce::Graphics& g)
 {
     maskNote = {};
-    if (pMaskOn->getValue() < 0.5f)
+    if (! maskShown())
         return;
     const auto& p = pal();
     if (! maskValid)
@@ -780,7 +824,7 @@ void EqPlot::drawMasking (juce::Graphics& g)
 void EqPlot::buildRefCurve()
 {
     refCurve.clear();
-    if (pMaskOn->getValue() < 0.5f || ! maskValid || nPts < 2)
+    if (! maskShown() || ! maskValid || nPts < 2)
         return;
     const float anBin = (float) axisSr / (float) (1 << juce::jmax (10, fftOrder));
     const float floorDb = kAnBottom - 12.0f;
@@ -853,7 +897,7 @@ void EqPlot::buildMaskImage()
     const int w = juce::jmax (1, juce::roundToInt (graph.getWidth()));
     colPost.assign ((size_t) w, 0.0f);
     colPre.assign ((size_t) w, 0.0f);
-    if (pMaskOn->getValue() < 0.5f || ! maskValid)
+    if (! maskShown() || ! maskValid)
     {
         maskImage = {};
         return;
@@ -1000,10 +1044,11 @@ juce::Point<float> EqPlot::tabPos (int band, int s) const
 {
     auto pt = handlePos (band, kT);
     // near the top / bottom edge the tabs sit beside the handle instead of above / below it
-    const bool sideways = pt.y - kTabOffset < graph.getY() + 3.0f || pt.y + kTabOffset > graph.getBottom() - 3.0f;
+    const float away = tabOffset();
+    const bool sideways = pt.y - away < graph.getY() + 3.0f || pt.y + away > graph.getBottom() - 3.0f;
     if (sideways)
-        return { pt.x + (s == kT ? -kTabOffset : kTabOffset), pt.y };
-    return { pt.x, pt.y + (s == kT ? -kTabOffset : kTabOffset) };
+        return { pt.x + (s == kT ? -away : away), pt.y };
+    return { pt.x, pt.y + (s == kT ? -away : away) };
 }
 
 juce::Point<float> EqPlot::rangeHandlePos (int band, int s) const
@@ -1011,8 +1056,8 @@ juce::Point<float> EqPlot::rangeHandlePos (int band, int s) const
     const auto& r = refs[band];
     const auto h = handlePos (band, s);
     const float y = juce::jlimit (graph.getY() + 4.0f, graph.getBottom() - 4.0f, yForGain (r.gain (s) + plainValue (r.r[s])));
-    const float near = juce::jmax (0.0f, 1.0f - std::abs (y - h.y) / 22.0f);
-    return { h.x + (s == kT ? -1.0f : 1.0f) * 20.0f * near, y };     // steps aside while it would sit on the gain handle
+    const float near = juce::jmax (0.0f, 1.0f - std::abs (y - h.y) / (2.2f * handleR()));
+    return { h.x + (s == kT ? -1.0f : 1.0f) * 2.0f * handleR() * near, y };     // steps aside while it would sit on the gain handle
 }
 
 void EqPlot::drawHandles (juce::Graphics& g)
@@ -1020,11 +1065,19 @@ void EqPlot::drawHandles (juce::Graphics& g)
     const auto& p = pal();
     const int sel = proc.uiCurveGroup;
     const bool selecting = groupBar.isVisible() && sel != 5;
-    g.setFont (uiFont (14.0f, true));
+    g.setFont (uiFont (simple ? 18.0f : 14.0f, true));
+    const float handle = handleR(), k = handle / 10.0f;
 
-    auto circle = [&] (juce::Point<float> c, float rad, juce::Colour fill, const juce::String& label, bool hot)
+    auto circle = [&] (juce::Point<float> c, float rad, juce::Colour fill, const juce::String& label, bool hot, bool ring)
     {
-        if (hot)
+        if (ring)       // the band whose settings are shown under the graph
+        {
+            g.setColour (p.bg);
+            g.fillEllipse (juce::Rectangle<float> (2.0f * rad + 12.0f, 2.0f * rad + 12.0f).withCentre (c));
+            g.setColour (p.title);
+            g.drawEllipse (juce::Rectangle<float> (2.0f * rad + 8.0f, 2.0f * rad + 8.0f).withCentre (c), 3.0f);
+        }
+        else if (hot)
         {
             g.setColour (fill.withAlpha (0.25f));
             g.fillEllipse (c.x - rad - 4.0f, c.y - rad - 4.0f, (rad + 4.0f) * 2.0f, (rad + 4.0f) * 2.0f);
@@ -1046,7 +1099,7 @@ void EqPlot::drawHandles (juce::Graphics& g)
         const auto dir = (c - from) / juce::jmax (1.0f, c.getDistanceFrom (from));
         const juce::Point<float> nrm (-dir.y, dir.x);
         juce::Path t;
-        const float len = hot ? 7.5f : 6.0f, w = hot ? 7.0f : 5.5f;
+        const float len = k * (hot ? 7.5f : 6.0f), w = k * (hot ? 7.0f : 5.5f);
         t.addTriangle (c + dir * len * 0.6f, c - dir * len * 0.5f + nrm * w, c - dir * len * 0.5f - nrm * w);
         g.setColour (col);
         g.fillPath (t);
@@ -1055,23 +1108,25 @@ void EqPlot::drawHandles (juce::Graphics& g)
     };
     auto rangeHandle = [&] (juce::Point<float> c, juce::Colour col, bool up, bool hot)
     {
-        const float rad = hot ? kRangeR + 1.5f : kRangeR;
+        const float rad = hot ? rangeR() + 1.5f : rangeR();
         g.setColour (p.light ? juce::Colours::white : p.bg);
         g.fillEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f);
         g.setColour (col);
         g.drawEllipse (c.x - rad, c.y - rad, rad * 2.0f, rad * 2.0f, 1.6f);
         juce::Path a;
-        const float h = 3.2f;
+        const float h = 3.2f * k;
         if (up) a.addTriangle (c.x - h, c.y + h * 0.6f, c.x + h, c.y + h * 0.6f, c.x, c.y - h);
         else    a.addTriangle (c.x - h, c.y - h * 0.6f, c.x + h, c.y - h * 0.6f, c.x, c.y + h);
         g.fillPath (a);
     };
 
-    for (int b = 0; b < kNumBands; ++b)
+    for (int i = 0; i < kNumBands; ++i)
     {
+        const int b = simple ? (chosen + 1 + i) % kNumBands : i;      // (the chosen one last: on top)
         const auto& r = refs[b];
         if (! r.isOn())
             continue;
+        const bool ring = simple && b == chosen;
         const float alpha = selecting && sel != groupOf (b) ? 0.3f : 1.0f;
         const bool hot = b == hoverBand || b == drag.band;
         const auto label = bandLabel (b);
@@ -1113,17 +1168,17 @@ void EqPlot::drawHandles (juce::Graphics& g)
         {
             g.setColour (p.textDim.withAlpha (0.5f * alpha));
             g.drawLine (hT.x, hT.y, hN.x, hN.y, 1.0f);
-            circle (hN, kHandleR, p.tonal.withMultipliedAlpha (alpha), label, hot && hoverPart == PartN);
-            circle (hT, kHandleR, p.transient.withMultipliedAlpha (alpha), label, hot && hoverPart == PartT);
+            circle (hN, handle, p.tonal.withMultipliedAlpha (alpha), label, hot && hoverPart == PartN, ring);
+            circle (hT, handle, p.transient.withMultipliedAlpha (alpha), label, hot && hoverPart == PartT, ring);
         }
         else
         {
+            circle (hT, handle, p.both.withMultipliedAlpha (alpha), label, hot && (hoverPart == PartBoth || hoverPart == PartArea), ring);
             if (r.hasGain() || ! isNumbered (b))
             {
                 tab (tabPos (b, kT), hT, p.transient.withMultipliedAlpha (alpha), hot && hoverPart == PartTabT);
                 tab (tabPos (b, kN), hT, p.tonal.withMultipliedAlpha (alpha), hot && hoverPart == PartTabN);
             }
-            circle (hT, kHandleR, p.both.withMultipliedAlpha (alpha), label, hot && (hoverPart == PartBoth || hoverPart == PartArea));
         }
     }
 
@@ -1144,9 +1199,12 @@ void EqPlot::drawHandles (juce::Graphics& g)
         t << "   Q " << juce::String (plainValue (r.q[0]), 2);
         if (std::abs (plainValue (r.q[0]) - plainValue (r.q[1])) > 0.005f)
             t << " / " << juce::String (plainValue (r.q[1]), 2);
-        g.setFont (uiFont (15.0f, true));
+        g.setFont (uiFont (simple ? 18.0f : 15.0f, true));
         const float w = textWidth (g.getCurrentFont(), t) + 18.0f;
-        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, 24.0f);
+        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, simple ? 28.0f : 24.0f);
+        const auto keepOff = box.expanded (2.0f * handle);
+        if (keepOff.contains (handlePos (rb, kT)) || keepOff.contains (handlePos (rb, kN)))
+            box.setX (graph.getX() + 6.0f);                // not over what is in hand
         g.setColour (p.readoutBg.withAlpha (1.0f));
         g.fillRoundedRectangle (box, 3.0f);
         g.setColour (p.line);
@@ -1170,8 +1228,10 @@ void EqPlot::paint (juce::Graphics& g)
         drawHandles (g);
         if (maskNote.isNotEmpty())
             drawNote (g, maskNote, graph.getY() + 6.0f, 15.0f);
+        if (simple && std::none_of (std::begin (refs), std::end (refs), [] (const BandRefs& r) { return r.isOn(); }))
+            drawNote (g, ko (u8"그래프를 클릭하면 그 자리에 밴드가 생깁니다"), graph.getY() + graph.getHeight() * 0.22f, 21.0f);
     }
-    if (pMaskOn->getValue() > 0.5f)
+    if (maskShown())
     {
         const auto& p = pal();
         g.setColour (p.bar);
@@ -1204,21 +1264,21 @@ EqPlot::Part EqPlot::hitTest (juce::Point<float> pt, int& band) const
         if (! r.isOn())
             continue;
         const bool split = r.isSplit();
-        if (r.dynFor (kT)) consider (rangeHandlePos (b, kT), kRangeR + 3.0f, PartRangeT, b, -4.0f);
-        if (r.dynFor (kN)) consider (rangeHandlePos (b, kN), kRangeR + 3.0f, PartRangeN, b, -4.0f);
+        if (r.dynFor (kT)) consider (rangeHandlePos (b, kT), rangeR() + 3.0f, PartRangeT, b, -4.0f);
+        if (r.dynFor (kN)) consider (rangeHandlePos (b, kN), rangeR() + 3.0f, PartRangeN, b, -4.0f);
         if (split)
         {
-            consider (handlePos (b, kT), kHandleR + 2.0f, PartT, b, 0.0f);
-            consider (handlePos (b, kN), kHandleR + 2.0f, PartN, b, 0.0f);
+            consider (handlePos (b, kT), handleR() + 2.0f, PartT, b, 0.0f);
+            consider (handlePos (b, kN), handleR() + 2.0f, PartN, b, 0.0f);
         }
         else
         {
             if (r.hasGain() || ! isNumbered (b))
             {
-                consider (tabPos (b, kT), 8.0f, PartTabT, b, -2.0f);
-                consider (tabPos (b, kN), 8.0f, PartTabN, b, -2.0f);
+                consider (tabPos (b, kT), 0.8f * handleR(), PartTabT, b, -2.0f);
+                consider (tabPos (b, kN), 0.8f * handleR(), PartTabN, b, -2.0f);
             }
-            consider (handlePos (b, kT), kHandleR + 2.0f, PartBoth, b, 0.0f);
+            consider (handlePos (b, kT), handleR() + 2.0f, PartBoth, b, 0.0f);
         }
     }
     if (part != PartNone)
@@ -1285,6 +1345,7 @@ void EqPlot::beginDrag (Part part, int band, juce::Point<float> at, const juce::
     drag.start = drag.last = at;
     drag.fine = mods.isCommandDown() && ! mods.isAltDown();
     drag.shift = mods.isShiftDown();
+    choose (band);
     readDragStart();
     if (mods.isCommandDown() && mods.isAltDown())
     {
@@ -1353,6 +1414,7 @@ void EqPlot::mouseDown (const juce::MouseEvent& e)
     {
         if (band >= 0)
         {
+            choose (band);
             juce::Component::SafePointer<EqPlot> safe (this);
             showMenu (createBandMenu (band), *this, [safe, band] (int r) { if (safe != nullptr) safe->bandMenuChosen (band, r); }, true);
         }
@@ -1369,9 +1431,11 @@ void EqPlot::mouseDown (const juce::MouseEvent& e)
     }
     if (band < 0)
     {
-        // empty spot: switch the next unused band on right here
+        // empty spot: switch the next unused band on right here (in the Simple view the one that is chosen, if it is off)
         if (! graph.contains (e.position) || e.mods.isAltDown())
             return;
+        if (simple && isNumbered (chosen) && ! refs[chosen].isOn())
+            band = chosen;
         for (int b = 1; b <= 6 && band < 0; ++b)
             if (! refs[b].isOn())
                 band = b;
@@ -1621,6 +1685,18 @@ void EqPlot::bandMenuChosen (int band, int result)
 
 juce::String EqPlot::getHint() const
 {
+    if (simple)
+        switch (hoverPart)
+        {
+            case PartBoth: return ko (u8"밴드 — 드래그: 주파수와 크기   휠: 폭(Q)   작은 화살표: 초록·파랑 따로   Alt+클릭: 끄기   우클릭: 메뉴");
+            case PartTabT: return ko (u8"초록 화살표 — 끌면 Transient(순간적인 소리)만 따로 움직입니다");
+            case PartTabN: return ko (u8"파랑 화살표 — 끌면 Tonal(지속되는 소리)만 따로 움직입니다");
+            case PartT:    return ko (u8"초록 = Transient(순간적인 소리)   드래그: 이것만   더블클릭: 파랑을 여기로 합치기   휠: 폭(Q)");
+            case PartN:    return ko (u8"파랑 = Tonal(지속되는 소리)   드래그: 이것만   더블클릭: 초록을 여기로 합치기   휠: 폭(Q)");
+            case PartArea: return ko (u8"이 밴드가 바꾸는 부분 — 드래그: 통째로 옮기기   휠: 폭(Q)   Alt+클릭: 끄기");
+            case PartNone: return ko (u8"빈 곳을 클릭하면 그 자리에 밴드가 생깁니다   위로 = 크게, 아래로 = 작게   초록 = Transient, 파랑 = Tonal");
+            default:       break;
+        }
     switch (hoverPart)
     {
         case PartBoth:

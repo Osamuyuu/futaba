@@ -64,6 +64,8 @@ set(FUTABA_SOURCES
     Source/Widgets.cpp
     Source/EqPlot.cpp
     Source/BandEditor.cpp
+    Source/HiddenSettings.cpp
+    Source/SimpleStrip.cpp
     Source/MasterPanel.cpp
     Source/PluginEditor.cpp)
 

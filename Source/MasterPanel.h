@@ -29,6 +29,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void tick (bool fresh, float dt, double nowMs);
     void refresh();
+    void setSimple (bool);                           // the Simple view: meters, solo and output, larger
 
     juce::PopupMenu createGdMenu() const;
     void gdMenuChosen (int);
@@ -47,7 +48,12 @@ public:
     juce::Rectangle<int> getClipArea (int s) const noexcept { return clipBox[s]; }
 
 private:
+    void drawMeters (juce::Graphics&);
+    void layoutSimple();
+    void layoutFull();
+
     FxAudioProcessor& proc;
+    bool simple = false;
     juce::RangedAudioParameter* pSolo = nullptr;
     juce::RangedAudioParameter* pGdOn = nullptr;
     juce::RangedAudioParameter* pGdR[2] {};
@@ -56,7 +62,7 @@ private:
     double holdUntil[2] {};
     bool clipped[2] {}, matchValid = false;
     float matchDb = 0.0f;
-    juce::Rectangle<int> meterArea, clipBox[2], rows[9];
+    juce::Rectangle<int> meterArea, clipBox[2], rows[9], simpleNames[2];
 };
 
 } // namespace fx

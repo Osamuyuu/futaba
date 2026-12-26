@@ -175,15 +175,40 @@ void MasterPanel::tick (bool fresh, float dt, double now)
         matchValid = proc.getLoudnessChange (matchDb);
     else
         matchValid = false;
-    repaint (meterArea.expanded (0, 26));
+    repaint (meterArea.expanded (0, simple ? 34 : 26));
+}
+
+void MasterPanel::setSimple (bool s)
+{
+    simple = s;
+    for (auto* c : std::initializer_list<juce::Component*> { &gdButton, &gdPopout, &panModeButton, &range, &pan, &scale, &phase, &delta, &bypass, &eqBypass,
+                                                              &tracking, &matchButton })
+        c->setVisible (! simple);
+    soloT.setButtonText (simple ? "Solo" : "Solo T");
+    soloN.setButtonText (simple ? "Solo" : "Solo Tn");
+    for (auto* b : { &soloT, &soloN })
+    {
+        if (simple) setFontHeight (*b, 21.0f);
+        else        b->getProperties().remove ("fontHeight");
+    }
+    output.setFontHeight (simple ? 26.0f : 15.0f);
+    refresh();
+    resized();
+    repaint();
 }
 
 void MasterPanel::refresh()
 {
     const auto& p = pal();
     const int solo = juce::roundToInt (plainValue (pSolo));
-    soloT.setColour (juce::TextButton::buttonColourId, solo == 1 ? p.field.interpolatedWith (p.transient, 0.45f) : p.field);
-    soloN.setColour (juce::TextButton::buttonColourId, solo == 2 ? p.field.interpolatedWith (p.tonal, 0.45f) : p.field);
+    // lit in the colour of its stream; unlit the Simple view shows which is which by the colour of the word
+    auto lamp = [&p, this] (juce::TextButton& b, bool on, juce::Colour stream, juce::Colour word)
+    {
+        b.setColour (juce::TextButton::buttonColourId, on ? stream : p.field);
+        b.setColour (juce::TextButton::textColourOffId, on ? inkOn (stream) : simple ? word : p.text);
+    };
+    lamp (soloT, solo == 1, p.transient, p.transientText);
+    lamp (soloN, solo == 2, p.tonal, p.tonalText);
     const int gd = juce::roundToInt (plainValue (pGdOn));
     const auto gc = gd == TriTransient ? p.transient : gd == TriTonal ? p.tonal : p.both;
     gdButton.setColour (juce::TextButton::buttonColourId, gd != TriOff ? p.field.interpolatedWith (gc, p.light ? 0.38f : 0.5f) : p.field);
@@ -210,6 +235,34 @@ void MasterPanel::refresh()
 }
 
 void MasterPanel::resized()
+{
+    if (simple) layoutSimple();
+    else        layoutFull();
+}
+
+void MasterPanel::layoutSimple()
+{
+    auto r = getLocalBounds().withTrimmedLeft (8).withTrimmedRight (10).withTrimmedTop (8).withTrimmedBottom (6);
+    auto out = r.removeFromBottom (40 + 50);
+    output.setBounds (out.removeFromTop (40));
+    simpleNames[1] = out;
+    r.removeFromBottom (10);
+    auto solo = r.removeFromBottom (36 + 24);
+    auto buttons = solo.removeFromTop (36);
+    simpleNames[0] = solo;
+    const int half = output.t.getWidth();
+    soloT.setBounds (buttons.removeFromLeft (half));
+    soloN.setBounds (buttons.removeFromRight (half));
+    r.removeFromBottom (10);
+    r.removeFromTop (27 + 26 + 17);          // names, peak numbers, clip lamps
+    meterArea = r;
+    // each meter above its own boxes
+    const int mw = 46;
+    clipBox[0] = { soloT.getBounds().getCentreX() - mw / 2 - 4, meterArea.getY() - 15, mw, 12 };
+    clipBox[1] = { soloN.getBounds().getCentreX() - mw / 2 + 4, meterArea.getY() - 15, mw, 12 };
+}
+
+void MasterPanel::layoutFull()
 {
     auto r = getLocalBounds().reduced (8, 6);
     const int rowH = 30, labelW = 56;
@@ -269,6 +322,21 @@ void MasterPanel::paint (juce::Graphics& g)
     g.fillAll (p.bar);
     g.setColour (p.line);
     g.drawVerticalLine (0, 0.0f, (float) getHeight());
+    drawMeters (g);
+    if (simple)
+    {
+        g.setFont (uiFont (17.5f));
+        g.setColour (p.textDim);
+        drawLine (g, ko (u8"이것만 듣기"), simpleNames[0], juce::Justification::centred);
+        auto area = simpleNames[1].withTrimmedTop (3);
+        g.setFont (uiFont (21.0f, true));
+        g.setColour (p.text);
+        drawLine (g, "Output", area.removeFromTop (25), juce::Justification::centred);
+        g.setFont (uiFont (17.5f));
+        g.setColour (p.textDim);
+        drawLine (g, ko (u8"각각의 크기 (dB)"), area, juce::Justification::centred);
+        return;
+    }
 
     // row names
     g.setFont (uiFont (14.5f, true));
@@ -280,17 +348,21 @@ void MasterPanel::paint (juce::Graphics& g)
     drawLine (g, "BYPASS", rows[7].withTrimmedTop (6), juce::Justification::centredLeft);
     g.setColour (p.line);
     g.drawHorizontalLine (rows[7].getY() + 1, 8.0f, (float) getWidth() - 8.0f);
+}
 
-    // meters
+void MasterPanel::drawMeters (juce::Graphics& g)
+{
+    const auto& p = pal();
     const int mw = clipBox[0].getWidth();
     auto mapY = [this] (float db) { return (float) meterArea.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * (float) meterArea.getHeight(); };
     const int gd = juce::roundToInt (plainValue (pGdOn));
-    g.setFont (uiFont (14.0f));
+    g.setFont (uiFont (simple ? 16.0f : 14.0f));
+    const float scaleX = 0.5f * (float) (clipBox[0].getRight() + clipBox[1].getX());
     for (float db : { 0.0f, -12.0f, -24.0f, -36.0f, -48.0f })
     {
         const float y = mapY (db);
         g.setColour (p.textDim);
-        drawLine (g, juce::String (juce::roundToInt (db)), juce::Rectangle<float> ((float) meterArea.getCentreX() - 17.0f, y - 8.0f, 34.0f, 16.0f),
+        drawLine (g, juce::String (juce::roundToInt (db)), juce::Rectangle<float> (scaleX - 17.0f, y - 8.0f, 34.0f, 16.0f),
                   juce::Justification::centred);
     }
     for (int s = 0; s < 2; ++s)
@@ -321,7 +393,7 @@ void MasterPanel::paint (juce::Graphics& g)
 
         // global dynamics: gain change (amber, from the 0 dB mark) and the range limit, outside the level meter
         const bool gdOn = gd == TriBoth || (gd == TriTransient && s == kT) || (gd == TriTonal && s == kN);
-        if (gdOn)
+        if (gdOn && ! simple)
         {
             const float x = s == kT ? bar.getX() - 11.0f : bar.getRight() + 4.0f;
             const juce::Rectangle<float> well (x, bar.getY(), 7.0f, bar.getHeight());
@@ -340,17 +412,18 @@ void MasterPanel::paint (juce::Graphics& g)
         }
 
         // name + peak hold
-        const juce::Rectangle<int> head (clipBox[s].getCentreX() - getWidth() / 4 + 2, 6, getWidth() / 2 - 4, 20);
-        g.setFont (uiFont (15.0f, true));
+        const juce::Rectangle<int> head (simple ? (s == kT ? soloT.getX() - 4 : soloN.getX() - 2) : clipBox[s].getCentreX() - getWidth() / 4 + 2, 6,
+                                         simple ? soloT.getWidth() + 6 : getWidth() / 2 - 4, simple ? 26 : 20);
+        g.setFont (uiFont (simple ? 20.0f : 15.0f, true));
         g.setColour (col);
-        drawLine (g, s == kT ? "TRANSIENT" : "TONAL", head, juce::Justification::centred);
-        const auto number = head.translated (0, 21);
-        g.setFont (uiFont (15.0f, true));
+        drawLine (g, simple ? (s == kT ? "Transient" : "Tonal") : (s == kT ? "TRANSIENT" : "TONAL"), head, juce::Justification::centred);
+        const auto number = head.translated (0, simple ? 26 : 21);
+        g.setFont (uiFont (simple ? 20.0f : 15.0f, true));
         g.setColour (p.text);
         if (hold[s] > 0.0f || clipped[s])       // over: a filled box, not to be missed
         {
             g.setColour (p.meterClip);
-            g.fillRoundedRectangle (number.withSizeKeepingCentre (52, 20).toFloat(), 3.0f);
+            g.fillRoundedRectangle (number.withSizeKeepingCentre (simple ? 64 : 52, simple ? 24 : 20).toFloat(), 3.0f);
             g.setColour (inkOn (p.meterClip));
         }
         drawLine (g, hold[s] <= -99.0f ? juce::String ("-inf") : juce::String (hold[s], 1), number, juce::Justification::centred);

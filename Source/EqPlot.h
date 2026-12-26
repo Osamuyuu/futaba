@@ -30,6 +30,16 @@ public:
     void themeChanged();
     void fitZoom();                                   // smallest range that shows every handle
 
+    /** The Simple view: larger handles and numbers, no analyzer scale, masking or curve groups; the range follows the
+        handles by itself. */
+    void setSimple (bool);
+    /** The band whose settings the Simple view shows: the one last clicked here, or picked under the graph. */
+    int getChosen() const noexcept { return chosen; }
+    void choose (int band);
+    void chooseOneThatIsOn();                         // if the chosen one is off
+    std::function<void (int)> onChosen;
+    void endDrag();
+
     enum Part { PartNone = 0, PartBoth, PartT, PartN, PartTabT, PartTabN, PartRangeT, PartRangeN, PartArea };
 
     // geometry (also used by the UI test)
@@ -105,7 +115,6 @@ private:
     void strokeCurve (juce::Graphics&, const std::vector<float>& db, juce::Colour, float thickness, const std::vector<float>* onlyWhereDiffers,
                       bool wantSame, bool dashed = false);
     void beginDrag (Part, int band, juce::Point<float> at, const juce::ModifierKeys&);
-    void endDrag();
     void readDragStart();
     void dragSet (juce::RangedAudioParameter*, float plainValue);
     void setBandOn (int band, bool on);
@@ -113,6 +122,11 @@ private:
     bool anyAssigned() const;
     juce::String refName() const;
     float scaleFor (int s) const;
+    bool maskShown() const { return ! simple && pMaskOn->getValue() > 0.5f; }
+    float neededRange() const;                        // dB, to show every handle
+    float handleR() const noexcept   { return simple ? 13.0f : 10.0f; }
+    float rangeR() const noexcept    { return simple ? 8.0f : 6.5f; }
+    float tabOffset() const noexcept { return simple ? 24.0f : 16.0f; }
     float analyzerY (float dbfs) const;
 
     FxAudioProcessor& proc;
@@ -124,6 +138,10 @@ private:
     juce::RangedAudioParameter* pMaskDir = nullptr;
     juce::RangedAudioParameter* pMaskRef = nullptr;
     juce::RangedAudioParameter* pAn[6] {};
+
+    bool simple = false;
+    int chosen = 1;
+    float simpleRange = 12.0f;                        // +- dB of the Simple view's graph
 
     juce::Rectangle<float> graph;
     int nPts = 0;

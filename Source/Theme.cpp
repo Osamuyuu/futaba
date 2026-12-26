@@ -258,7 +258,19 @@ ThemeManager::ThemeManager()
     {
         juce::PropertiesFile props (file, settingsOptions());
         scale = juce::jlimit (0.75f, 2.0f, (float) props.getDoubleValue ("scale", 1.0));
+        simple = props.getValue ("view") != "full";
     }
+}
+
+void ThemeManager::setSimple (bool s)
+{
+    simple = s;
+    {
+        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+        props.setValue ("view", s ? "simple" : "full");
+        props.saveIfNeeded();
+    }
+    sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setScale (float s)

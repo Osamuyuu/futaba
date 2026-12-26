@@ -88,10 +88,10 @@ namespace
         p.both = c (0xfff0f0f0);
         p.transientText = p.transient;
         p.tonalText = p.tonal;
-        p.peakBar[0] = c (0xff3f7a4b);
-        p.peakBar[1] = c (0xff416792);
+        p.peakBar[0] = c (0xff3a7346);
+        p.peakBar[1] = c (0xff42689a);
         p.rmsBar[0] = p.transient;
-        p.rmsBar[1] = p.tonal;
+        p.rmsBar[1] = c (0xff8ec7ff);
         p.maskLine = c (0xffffd98a);        // the reference spectrum: pale amber, clear of the purple-to-red bands
         const juce::uint32 a[] = { 0xfff0d24a, 0xffff7fc0, 0xffff9a3c, 0xffb78cff };
         for (int i = 0; i < 4; ++i)
@@ -159,8 +159,8 @@ namespace
         p.tonalText = c (0xff1f6aa3);
         p.peakBar[0] = c (0xff3f9657);
         p.peakBar[1] = c (0xff3f88c9);
-        p.rmsBar[0] = c (0xff14602b);
-        p.rmsBar[1] = c (0xff0f4f8c);
+        p.rmsBar[0] = c (0xff0b401c);
+        p.rmsBar[1] = c (0xff0b3663);
         p.maskLine = c (0xff7a1036);        // the reference spectrum: deep wine, drawn with a white halo
         const juce::uint32 a[] = { 0xff9a7400, 0xffcf3f8c, 0xffc95f0c, 0xff8a5fd0 };
         for (int i = 0; i < 4; ++i)

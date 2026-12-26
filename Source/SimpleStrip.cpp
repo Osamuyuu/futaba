@@ -206,9 +206,7 @@ void SimpleStrip::paint (juce::Graphics& g)
 void SimpleStrip::Chip::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const auto& p = pal();
-    auto c = on ? p.buttonOn : p.field;
-    if (over || down)
-        c = p.light ? c.interpolatedWith (p.accent, down ? 0.28f : 0.14f) : c.brighter (down ? 0.15f : 0.07f);
+    const auto c = buttonFill (on ? p.buttonOn : p.field, over, down);
     const auto r = getLocalBounds().toFloat().reduced (1.5f);
     g.setColour (c);
     g.fillRoundedRectangle (r, 5.0f);
@@ -222,7 +220,10 @@ void SimpleStrip::Chip::paintButton (juce::Graphics& g, bool over, bool down)
 //==============================================================================
 void ListenMark::setModes (const juce::StringArray& names)
 {
-    const auto t = names.isEmpty() ? juce::String() : names[0] + (names.size() > 1 ? " +" + juce::String (names.size() - 1) : juce::String());
+    // "LISTEN: DELTA"; two or more in the same room: "DELTA +1"
+    auto t = names[0];
+    if (names.size() > 1)
+        t = (t.contains (": ") ? t.fromFirstOccurrenceOf (": ", false, false) : t.replace ("TRACKING BYPASS", "TRACKING")) + " +" + juce::String (names.size() - 1);
     if (t != text)
     {
         text = t;
@@ -235,7 +236,7 @@ void ListenMark::setModes (const juce::StringArray& names)
 void ListenMark::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const auto& p = pal();
-    const auto c = p.bypassOn.brighter (down ? 0.15f : over ? 0.08f : 0.0f);
+    const auto c = buttonFill (p.bypassOn, over, down);
     g.setColour (c);
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
     g.setColour (inkOn (c));

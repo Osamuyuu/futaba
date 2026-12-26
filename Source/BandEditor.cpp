@@ -111,7 +111,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
     q.setCompact (true);
     pan.setCompact (true);
     q.describe (ko (u8"Q (0.1…20) — 클수록 좁게. Shelf·HP·LP는 1.0이 기본 모양"));
-    pan.describe (ko (u8"Pan / Width — 효과를 한쪽으로 (L100 = 왼쪽·Mid만, R100 = 오른쪽·Side만)"));
+    pan.describe (ko (u8"Pan / Width — 효과를 좌우로 (L: 왼쪽·Mid  R: 오른쪽·Side)"));
     addAndMakeVisible (q);
     addChildComponent (pan);
     setHint (panMode, ko (u8"Pan Mode — Pan (L/R): 효과를 좌우로 / Width (M/S): 가운데·양옆으로 / Left·Right·Mid·Side: 그 채널에만"));

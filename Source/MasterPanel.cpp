@@ -109,8 +109,8 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     setHint (eqBypass, ko (u8"EQ Bypass — 밴드만 끄고 마스터(출력·글로벌 다이내믹스·팬)는 유지"));
     setHint (tracking, ko (u8"Tracking Bypass — 이 프로젝트의 모든 Futaba를 한 번에 끄고 레이턴시를 0으로 (녹음용). 다시 누르면 전부 복귀"));
     output.describe (ko (u8"Output — EQ 뒤 출력 게인 (−30…+30 dB)"));
-    range.describe (ko (u8"Global Dynamics Range — 압축(−)/확장(+) 한도, 움직이면 켜짐"));
-    pan.describe (ko (u8"Pan / M/S — 전체의 좌우 밸런스 또는 폭 (L100 = 왼쪽·Mid, R100 = 오른쪽·Side)"));
+    range.describe (ko (u8"Global Range — 압축(−) / 확장(+) 한도, 움직이면 켜짐"));
+    pan.describe (ko (u8"Pan / M/S — 전체의 좌우·폭 (L: 왼쪽·Mid  R: 오른쪽·Side)"));
     scale.describe (ko (u8"Scale — EQ 곡선(게인·Range) 배율, 100 % = 그대로"));
 
     for (auto* c : std::initializer_list<juce::Component*> { &soloT, &soloN, &gdButton, &gdPopout, &panModeButton, &output, &range, &pan, &scale,
@@ -420,7 +420,7 @@ void MasterPanel::drawMeters (juce::Graphics& g)
         const auto number = head.translated (0, simple ? 26 : 21);
         g.setFont (uiFont (simple ? 20.0f : 15.0f, true));
         g.setColour (p.text);
-        if (hold[s] > 0.0f || clipped[s])       // over: a filled box, not to be missed
+        if (hold[s] > 0.0f)                     // over: a filled box, not to be missed (the lamp stays until it is clicked)
         {
             g.setColour (p.meterClip);
             g.fillRoundedRectangle (number.withSizeKeepingCentre (simple ? 64 : 52, simple ? 24 : 20).toFloat(), 3.0f);

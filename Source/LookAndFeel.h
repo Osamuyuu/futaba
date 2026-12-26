@@ -31,6 +31,9 @@ inline float textWidth (const juce::Font& f, const juce::String& t) { return juc
 /** The font size of a button or list, where it is not the usual one. */
 inline void setFontHeight (juce::Component& c, float height) { c.getProperties().set ("fontHeight", height); }
 
+/** The colour of a button under the mouse, or pressed. */
+juce::Colour buttonFill (juce::Colour, bool over, bool down);
+
 class FxLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -52,6 +55,8 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     juce::Font getLabelFont (juce::Label&) override;
     juce::Font getPopupMenuFont() override;
+    void getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardHeight, int& width, int& height) override;
+    juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox&, juce::Label&) override;
     void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY,
                        int buttonW, int buttonH, juce::ComboBox&) override;
     void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,

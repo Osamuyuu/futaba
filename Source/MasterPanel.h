@@ -46,6 +46,7 @@ public:
     bool testMatchValid() const noexcept { return matchValid; }
     float testMatchDb() const noexcept { return matchDb; }
     juce::Rectangle<int> getClipArea (int s) const noexcept { return clipBox[s]; }
+    juce::Rectangle<int> getMeterArea() const noexcept { return meterArea; }
 
 private:
     void drawMeters (juce::Graphics&);

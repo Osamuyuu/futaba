@@ -152,8 +152,9 @@ void MainView::applyView()
         c->setVisible (! simple);
     for (auto* c : std::initializer_list<juce::Component*> { &strip, &bypassButton, &sourceCaption, &versionLabel })
         c->setVisible (simple);
-    for (auto* c : std::initializer_list<juce::Component*> { &presetBox, &prevButton, &nextButton, &undoButton, &redoButton, &bypassButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &undoButton, &redoButton, &bypassButton })
         setFontHeight (*c, simple ? 19.0f : 15.0f);
+    setFontHeight (presetBox, simple ? 17.5f : 15.0f);   // (the longest name has to fit)
     sourceButton.setValueFont (simple ? 20.0f : 15.0f, simple);
     sourceLabel.setFontSize (simple ? 18.0f : 15.0f, simple);
     sourceLabel.colour = simple ? std::function<juce::Colour()> ([] { return pal().text; }) : nullptr;

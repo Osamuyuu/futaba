@@ -1,4 +1,5 @@
 #include "LookAndFeel.h"
+#include "Widgets.h"
 
 namespace fx
 {
@@ -131,35 +132,31 @@ void FxLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width
     }
 }
 
+juce::Colour buttonFill (juce::Colour c, bool over, bool down)
+{
+    const auto& p = pal();
+    if (! over && ! down)
+        return c;
+    // brightening does nothing to white buttons: tint towards the accent instead
+    return p.light ? c.interpolatedWith (p.accent, down ? 0.28f : 0.14f) : c.brighter (down ? 0.15f : 0.07f);
+}
+
 void FxLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& bgColour,
                                              bool over, bool down)
 {
-    const auto& p = pal();
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-    auto c = bgColour;
-    if (p.light)
-    {
-        // brightening does nothing to white buttons: tint towards the accent instead
-        if (down)       c = c.interpolatedWith (p.accent, 0.28f);
-        else if (over)  c = c.interpolatedWith (p.accent, 0.14f);
-    }
-    else
-    {
-        if (down)       c = c.brighter (0.15f);
-        else if (over)  c = c.brighter (0.07f);
-    }
-    g.setColour (c);
+    g.setColour (buttonFill (bgColour, over, down));
     g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (p.line);
+    g.setColour (pal().line);
     g.drawRoundedRectangle (r, 3.0f, 1.0f);
 }
 
 // JUCE squeezes text sideways (down to 70 %) when it thinks it might not fit, which looks crushed with
 // Malgun Gothic: buttons and labels draw their text at its true width instead
-void FxLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
+void FxLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool over, bool down)
 {
     const bool on = b.getToggleState();
-    const auto back = b.findColour (on ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId);
+    const auto back = buttonFill (b.findColour (on ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId), over, down);
     const auto text = readableOn (back, b.findColour (on ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId));
     g.setFont (getTextButtonFont (b, b.getHeight()));
     g.setColour (b.isEnabled() ? text : faded (text, back));
@@ -211,6 +208,21 @@ void FxLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool
     arrow.addTriangle (ax - 4.0f, ay - 2.0f, ax + 4.0f, ay - 2.0f, ax, ay + 3.0f);
     g.setColour (box.findColour (juce::ComboBox::arrowColourId));
     g.fillPath (arrow);
+}
+
+// (JUCE makes the text smaller to fit rows that are 1.3 times its height minus their border)
+void FxLookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardHeight, int& width, int& height)
+{
+    LookAndFeel_V4::getIdealPopupMenuItemSize (text, isSeparator, 0, width, height);
+    if (! isSeparator)
+        height = juce::jmax (height + 3, standardHeight);
+}
+
+juce::PopupMenu::Options FxLookAndFeel::getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label)
+{
+    const auto options = LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label);
+    auto* parent = menuParentForTesting();
+    return parent != nullptr ? options.withParentComponent (parent) : options;
 }
 
 // JUCE draws an item that cannot be chosen (the version in the settings menu) at half strength: hard to read

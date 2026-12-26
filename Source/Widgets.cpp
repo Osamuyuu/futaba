@@ -323,10 +323,10 @@ PairField::PairField (juce::AudioProcessorValueTreeState& s, const juce::String&
 
 void PairField::describe (const juce::String& what)
 {
-    const auto pre = what.isEmpty() ? juce::String() : what + "  |  ";
-    setHint (t, pre + ko (u8"초록 = Transient — 드래그·휠: 조절   Ctrl: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
-    setHint (n, pre + ko (u8"파랑 = Tonal — 드래그·휠: 조절   Ctrl: 정밀   더블클릭: 입력   Alt+클릭: 기본값"));
-    setHint (*this, pre + ko (u8"가운데 손잡이 — 드래그: 둘을 함께(차이 유지)   더블클릭: Tonal을 Transient에 맞춤"));
+    const auto pre = what.isEmpty() ? juce::String() : what + " | ";
+    setHint (t, pre + ko (u8"초록 = Transient  드래그·휠: 조절  Ctrl: 정밀  더블클릭: 입력  Alt+클릭: 기본값"));
+    setHint (n, pre + ko (u8"파랑 = Tonal  드래그·휠: 조절  Ctrl: 정밀  더블클릭: 입력  Alt+클릭: 기본값"));
+    setHint (*this, pre + ko (u8"가운데 손잡이  드래그: 둘을 함께(차이 유지)  더블클릭: Tonal을 Transient에 맞춤"));
 }
 
 void PairField::resized()
@@ -527,9 +527,7 @@ void ViewSwitch::Half::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const auto& p = pal();
     const bool lit = getToggleState();
-    auto c = lit ? p.buttonOn : p.field;
-    if (over || down)
-        c = p.light ? c.interpolatedWith (p.accent, down ? 0.28f : 0.14f) : c.brighter (down ? 0.15f : 0.07f);
+    const auto c = buttonFill (lit ? p.buttonOn : p.field, over, down);
     const auto r = getLocalBounds().toFloat().reduced (0.5f).withTrimmedRight (isLeft ? -0.5f : 0.0f).withTrimmedLeft (isLeft ? 0.0f : -0.5f);
     juce::Path shape;
     shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 4.0f, 4.0f, isLeft, ! isLeft, isLeft, ! isLeft);

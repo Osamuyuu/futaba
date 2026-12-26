@@ -267,12 +267,13 @@ void Engine::bandChunk (int b, int s, double* const* sig, int off, int len) noex
     if (S.dynOn)
     {
         const double* const* key = keySignal (P.key, s);
+        const int keyCh = P.key == KeyExternal ? scCh : nCh;
         double env = S.env;
         int hold = S.hold;
         for (int i = off; i < off + len; ++i)
         {
             double a = 0.0;
-            for (int c = 0; c < nCh; ++c)
+            for (int c = 0; c < keyCh; ++c)
             {
                 const double v = S.keyFiltered ? S.keyF.tick (key[c][i], c) : key[c][i];
                 a = juce::jmax (a, std::abs (v));
@@ -451,12 +452,13 @@ void Engine::globalDynChunk (int s, double* const* sig, int off, int len) noexce
         const double* const* key = p.gdKey == KeyAll ? (const double* const*) delayedP
                                  : p.gdKey == KeyExternal ? (const double* const*) scP
                                                           : (const double* const*) sig;
+        const int keyCh = p.gdKey == KeyExternal ? scCh : nCh;
         double env = gdEnv[s];
         int hold = gdHold[s];
         for (int i = off; i < off + len; ++i)
         {
             double a = 0.0;
-            for (int c = 0; c < nCh; ++c)
+            for (int c = 0; c < keyCh; ++c)
                 a = juce::jmax (a, std::abs (key[c][i]));
             if (a >= env)             { env = a; hold = envHold; }
             else if (hold > 0)        --hold;
@@ -472,7 +474,8 @@ void Engine::globalDynChunk (int s, double* const* sig, int off, int len) noexce
         gdEnv[s] = 0.0;
         return;
     }
-    const double ms = std::abs (target) > std::abs (gdDyn[s])
+    const double ms = ! on ? 50.0            // switched off: it lets go like a band's dynamics, whatever Release says
+                    : std::abs (target) > std::abs (gdDyn[s])
                           ? (p.gdAttack[s] > 0.0 ? p.gdAttack[s] : autoGlobalAttackMs (s))
                           : (p.gdRelease[s] > 0.0 ? p.gdRelease[s] : autoGlobalReleaseMs (s));
     gdDyn[s] += (target - gdDyn[s]) * (1.0 - std::exp (-(double) len / (ms * 0.001 * sr)));
@@ -494,6 +497,27 @@ void Engine::globalDynChunk (int s, double* const* sig, int off, int len) noexce
     gdLin[s] = g1;
 }
 
+// Routing: Global Dynamics has changed to the other side of the bands. What the band filters remember has its gain on it
+// (Pre) or not (Post): fitted to the new order, they go on as if it had always been this one. Left as it is, up to 30 dB
+// too much or too little would ring out of them.
+void Engine::fitBandsToGlobalDynOrder() noexcept
+{
+    if (p.gdPost == gdWasPost)
+        return;
+    gdWasPost = p.gdPost;
+    for (int s = 0; s < 2; ++s)
+    {
+        const double fit = p.gdPost ? 1.0 / gdLin[s] : gdLin[s];
+        for (auto& b : bands)
+            for (int c = 0; c < 2; ++c)
+                for (int k = 0; k < kMaxSections; ++k)
+                {
+                    b.st[s].z1[c][k] *= fit;
+                    b.st[s].z2[c][k] *= fit;
+                }
+    }
+}
+
 //==============================================================================
 void Engine::processSlice (double* const* io, int n, const double* const* sc, int nSc) noexcept
 {
@@ -509,11 +533,12 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
         }
 
     // external key, delayed like the streams (a mono sidechain feeds both channels)
+    scCh = juce::jmax (nCh, nSc);
     {
         const int lat = (int) scRing[0].size();
         for (int i = 0; i < n; ++i)
         {
-            for (int c = 0; c < nCh; ++c)
+            for (int c = 0; c < 2; ++c)
             {
                 scD[c][i] = scRing[c][(size_t) scPos];
                 scRing[c][(size_t) scPos] = nSc > 0 ? sc[juce::jmin (c, nSc - 1)][i] : 0.0;
@@ -528,6 +553,7 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
     rings[RingPreT].push (sT[0], nCh > 1 ? sT[1] : nullptr, n);
     rings[RingPreN].push (sN[0], nCh > 1 ? sN[1] : nullptr, n);
 
+    fitBandsToGlobalDynOrder();
     for (int off = 0; off < n; off += kChunk)
     {
         const int len = juce::jmin (kChunk, n - off);

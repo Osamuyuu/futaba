@@ -1021,6 +1021,7 @@ struct ViewTests
         {
             const String name = id == ThemeId::Dark ? "dark" : "sakura";
             theme().setTheme (id);
+            theme().setSimple (true);
             {
                 Window fresh;                          // what somebody sees who has just put it on a track
                 fresh.play (signal, 2.0, 0.5f);

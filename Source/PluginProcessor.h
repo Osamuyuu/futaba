@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <memory>
 #include <utility>
 
 #include "Engine.h"
@@ -39,7 +40,7 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    const juce::String getProgramName (int) override { return "Default"; }
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -53,15 +54,16 @@ public:
     // Undo history (message thread). It holds what the editor did to the sound settings and nothing else: every edit
     // of the editor is a parameter gesture and is written down the moment the gesture ends; what the host moves
     // (automation, a controller) has no gesture here. The switches presets and A/B leave alone (pid::isGlobal:
-    // bypasses, solo, Delta, view settings) are left alone by Undo as well. A and B have a history each.
+    // bypasses, solo, Delta, view settings) are left alone by Undo as well. A and B have a history each. The preset's
+    // name goes with its settings; Copy is a step of the slot it is pressed in.
     void beginUserAction();          // on mouse down: the edits from here on are a new undo step
     void beginUserActionEarly();     // the same, from a component whose own mouseDown makes an edit: JUCE calls that
                                      // before the editor's mouse listener, which then does not begin another step
     bool takeEarlyBegin() noexcept { return std::exchange (earlyBegun, false); }
     int getUserActionCount() const noexcept { return userActions; }   // goes up with every beginUserAction()
     void endUserAction() noexcept { earlyBegun = false; }             // on mouse up
-    bool canUndo() const { return history[abActive].canUndo(); }
-    bool canRedo() const { return history[abActive].canRedo(); }
+    bool canUndo() const { return history[abActive]->canUndo(); }
+    bool canRedo() const { return history[abActive]->canRedo(); }
     void undo();
     void redo();
 
@@ -162,8 +164,10 @@ private:
     // Undo: the parameters whose gesture is open, with the value they had when it began
     struct Edit { juce::AudioProcessorParameter* param; float before, after; };
     class Edits;
+    class PresetStep;
+    class CopyStep;
     void applyEdits (const std::vector<Edit>&, bool forward);
-    juce::UndoManager history[2];                 // one per A/B slot
+    std::unique_ptr<juce::UndoManager> history[2] { std::make_unique<juce::UndoManager>(), std::make_unique<juce::UndoManager>() };   // one per A/B slot
     std::vector<Edit> openEdits;
     int openGestures = 0, userActions = 0;
     bool applyingHistory = false, earlyBegun = false;
@@ -173,7 +177,9 @@ private:
     bool alwaysPublish = false;                   // the test hook reads masking detection without an editor
     std::vector<double> work[4];
 
+    bool soundsLike (const juce::ValueTree& slot) const;
     juce::ValueTree abSlot[2];
+    fx::PresetManager::Current abPreset[2];       // of the slot that is not active (the active one's: presets.getCurrent())
     int abActive = 0;
     juce::CriticalSection abLock;
 

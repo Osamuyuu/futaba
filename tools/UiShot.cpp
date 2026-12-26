@@ -118,6 +118,8 @@ struct HostSide : AudioProcessorListener
     void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { stateChanged += d.nonParameterStateChanged ? 1 : 0; }
 };
 
+static int coreChecks (const File& testRoot);     // at the end of this file
+
 int main (int mainArgc, char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -1627,8 +1629,10 @@ int main (int mainArgc, char* mainArgv[])
         clickButton (here);
         check ("back: this slot's value", get (bp (3, "gT")), 7.0f, 0.001f);
         check1 ("  its history is still there", view.undoButton.isEnabled());
+        view.undoButton.onClick();        // the Copy
         view.undoButton.onClick();
         check ("  Undo takes back the edit made before the comparison", get (bp (3, "gT")), 4.0f, 0.001f);
+        view.redoButton.onClick();
         view.redoButton.onClick();
         clickButton (other);
         check ("  the other slot kept its own edit", get (bp (3, "gT")), -2.0f, 0.001f);
@@ -2009,10 +2013,154 @@ int main (int mainArgc, char* mainArgv[])
                     && q->apvts.getParameter (pid::trkbyp)->getValue() < 0.5f);
     }
 
+    fails += coreChecks (testRoot);
+
     check ("pictures that could not be written", (float) picturesNotWritten, 0.0f, 0.0f);
     check ("windows on the desktop at the end", (float) Desktop::getInstance().getNumComponents(), 0.0f, 0.0f);
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
     return fails == 0 ? 0 : 4;
+}
+
+// ================================================================ presets, A/B, masking reference: what the processor keeps
+// Without a window, and with no other instance around.
+static int coreChecks (const File& testRoot)
+{
+    say ("--- presets, A/B and masking reference, without a window");
+    int fails = 0;
+    auto check = [&] (const String& what, bool ok)
+    {
+        say ((ok ? "  ok    " : "  FAIL  ") + what);
+        fails += ok ? 0 : 1;
+    };
+    const String gain = pid::band (3, "gT");               // its value tells the settings apart
+    auto get = [&] (FxAudioProcessor& p) { auto* q = p.apvts.getParameter (gain); return roundToInt (q->convertFrom0to1 (q->getValue())); };
+    auto edit = [&] (FxAudioProcessor& p, int v)           // as the window does it: a step for Undo
+    {
+        auto* q = p.apvts.getParameter (gain);
+        p.beginUserAction();
+        q->beginChangeGesture();
+        q->setValueNotifyingHost (q->convertTo0to1 ((float) v));
+        q->endChangeGesture();
+    };
+    auto load = [] (FxAudioProcessor& p, const String& name) { p.beginUserAction(); p.presets.load (p.presets.getNames().indexOf (name)); };
+    auto shown = [&] (FxAudioProcessor& p) { return p.presets.getCurrentName() + " " + String (get (p)); };
+    // the preset Save writes over without asking: the one shown, if it is in the user's folder
+    auto saves = [] (FxAudioProcessor& p) { return p.presets.getCurrentIndex() >= p.presets.getNumFactory() ? p.presets.getCurrentName() : String ("nothing"); };
+    auto restore = [] (FxAudioProcessor& p, const MemoryBlock& m) { p.setStateInformation (m.getData(), (int) m.getSize()); };
+    auto stateOf = [] (FxAudioProcessor& p) { MemoryBlock m; p.getStateInformation (m); return m; };
+
+    const File own = PresetManager::getUserDirectory(), elsewhere = testRoot.getChildFile ("elsewhere");
+    elsewhere.createDirectory();
+    auto a = std::make_unique<FxAudioProcessor>(), b = std::make_unique<FxAudioProcessor>();
+    check ("the program the host asks for has a name (" + a->getProgramName (0) + ")", a->getProgramName (0) == "Default");
+    edit (*a, 3);
+    a->presets.saveUser ("Kick Mine");
+    edit (*a, -6);
+    a->presets.saveUser ("Vocal Mine");
+    edit (*a, 9);
+    for (auto* n : { "Kick Mine.xml", "Vocal Mine.xml" })
+        a->presets.saveToFile (elsewhere.getChildFile (n));
+
+    // ---- the preset's name belongs to its slot
+    load (*a, "Kick Mine");
+    a->selectSlot (1);
+    load (*a, "Vocal Mine");
+    a->selectSlot (0);
+    check ("A: Kick Mine, B: Vocal Mine, back on A: shown " + shown (*a) + ", Save writes over " + saves (*a), shown (*a) == "Kick Mine 3" && saves (*a) == "Kick Mine");
+    restore (*b, stateOf (*a));
+    const auto reloadedA = shown (*b);
+    b->selectSlot (1);
+    check ("  the session loaded again: A " + reloadedA + ", B " + shown (*b), reloadedA == "Kick Mine 3" && shown (*b) == "Vocal Mine -6");
+    {
+        // up to 1.1.1 a session had one name for both
+        auto xml = AudioProcessor::getXmlFromBinary (stateOf (*a).getData(), (int) stateOf (*a).getSize());
+        xml->removeAttribute ("presetFrom");
+        for (auto* s : { "AB0", "AB1" })
+            if (auto* e = xml->getChildByName (s))
+                e->removeAllAttributes();
+        MemoryBlock old;
+        AudioProcessor::copyXmlToBinary (*xml, old);
+        restore (*b, old);
+        b->presets.refresh();                              // (the window does that when the name changes)
+        const auto first = shown (*b) + ", Save writes over " + saves (*b);
+        b->selectSlot (1);
+        check ("  a session of 1.1.1: A " + first + ", B " + shown (*b), first == "Kick Mine 3, Save writes over Kick Mine" && shown (*b) == "Kick Mine -6");
+    }
+
+    // ---- and goes with Undo
+    b = std::make_unique<FxAudioProcessor>();
+    load (*b, "Kick Mine");
+    load (*b, "Vocal Mine");
+    b->undo();
+    check ("a preset loaded over another, Undo: shown " + shown (*b) + ", Save writes over " + saves (*b), shown (*b) == "Kick Mine 3" && saves (*b) == "Kick Mine");
+    b->undo();
+    check ("  Undo once more: " + shown (*b), shown (*b) == "None 0" && ! b->canUndo());
+    b->redo();
+    b->redo();
+    check ("  Redo, Redo: " + shown (*b), shown (*b) == "Vocal Mine -6" && ! b->canRedo());
+
+    // ---- Copy is a step of the slot it is pressed in
+    b = std::make_unique<FxAudioProcessor>();
+    b->selectSlot (1);
+    load (*b, "Vocal Mine");
+    edit (*b, -7);
+    b->selectSlot (0);
+    load (*b, "Kick Mine");
+    edit (*b, 4);
+    b->copyActiveToOther();
+    edit (*b, 5);
+    auto otherSlot = [&] { b->selectSlot (1); const auto s = shown (*b) + (b->canUndo() ? " with a history" : ""); b->selectSlot (0); return s; };
+    check ("Copy A to B: B is " + otherSlot(), otherSlot() == "Kick Mine 4");
+    b->undo();
+    const auto one = shown (*b) + " / " + otherSlot();
+    b->undo();
+    const auto two = shown (*b) + " / " + otherSlot();
+    check ("  Undo takes back the edit after it (" + one + "), then the copy (" + two + ")", one == "Kick Mine 4 / Kick Mine 4" && two == "Kick Mine 4 / Vocal Mine -7 with a history");
+    b->selectSlot (1);
+    b->undo();
+    check ("  B can undo what was done in it before: " + shown (*b), shown (*b) == "Vocal Mine -6");
+    b->redo();
+    b->selectSlot (0);
+    b->redo();
+    check ("  Redo copies again: B is " + otherSlot(), otherSlot() == "Kick Mine 4");
+    b->copyActiveToOther();
+    b->undo();
+    check ("  a copy that changes nothing is no step: Undo takes back the one before it, B is " + otherSlot(), otherSlot() == "Vocal Mine -7 with a history");
+
+    // ---- files that are not in the user's folder never replace one that is
+    const auto kick = own.getChildFile ("Kick Mine.xml").loadFileAsString();
+    a->presets.importFile (elsewhere.getChildFile ("Kick Mine.xml"));
+    check ("another Kick Mine imported: the user's own is untouched, shown " + shown (*a), own.getChildFile ("Kick Mine.xml").loadFileAsString() == kick && shown (*a) == "Kick Mine (2) 9");
+    const int files = own.getNumberOfChildFiles (File::findFiles);
+    a->presets.importFile (elsewhere.getChildFile ("Kick Mine.xml"));
+    check ("  the same file once more: no second copy, shown " + shown (*a), own.getNumberOfChildFiles (File::findFiles) == files && shown (*a) == "Kick Mine (2) 9");
+    const auto factoryName = a->presets.getNames()[1];
+    const auto namesake = elsewhere.getChildFile (factoryName + ".xml");
+    a->presets.saveToFile (namesake);
+    a->presets.load (0);
+    a->presets.importFile (namesake);
+    check ("a file called like a factory preset imported: its own sound, shown " + shown (*a), shown (*a) == factoryName + " (2) 9" && saves (*a) == a->presets.getCurrentName());
+    a->presets.loadFromFile (elsewhere.getChildFile ("Vocal Mine.xml"));
+    restore (*b, stateOf (*a));
+    check ("another Vocal Mine loaded from its file: shown " + shown (*a) + ", Save writes over " + saves (*a) + ", in the reloaded session over " + saves (*b),
+           shown (*a) == "Vocal Mine 9" && saves (*a) == "nothing" && saves (*b) == "nothing");
+
+    // ---- a preset file that cannot be read
+    own.getChildFile ("Zed.xml").replaceWithText ("<STATE><PARAM");
+    a->presets.refresh();
+    load (*a, "Vocal Mine");
+    const bool worked = a->presets.load (a->presets.getNames().indexOf ("Zed"));
+    check ("a damaged preset chosen: " + String (worked ? "loaded" : "refused") + ", shown " + shown (*a) + ", Save writes over " + saves (*a),
+           ! worked && shown (*a) == "Vocal Mine -6" && saves (*a) == "Vocal Mine");
+    a->presets.step (1);
+    check ("  the arrow goes past it: " + shown (*a), shown (*a) == "None 0");
+
+    const int changes = PresetManager::getFolderChanges();
+    b->presets.saveUser ("Saved by another");
+    check ("a preset saved by another instance: every window can tell", PresetManager::getFolderChanges() != changes);
+    a.reset();
+    b.reset();
+    return fails;
 }

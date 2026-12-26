@@ -12,6 +12,24 @@ namespace
     {
         return juce::SystemStats::getEnvironmentVariable (juce::String (JucePlugin_Name).toUpperCase() + "_DIAG_DIR", {});
     }
+
+    // The preset a slot's settings came from. Up to 1.1.1 there was one name for both slots, and nothing about where it is from.
+    const char* const kPresetFrom[] = { "factory", "user", "file" };
+
+    void writePreset (juce::XmlElement& e, const PresetManager::Current& c)
+    {
+        e.setAttribute ("presetName", c.name);
+        e.setAttribute ("presetFrom", kPresetFrom[c.origin]);
+    }
+
+    PresetManager::Current readPreset (const juce::XmlElement& e, const PresetManager& presets)
+    {
+        auto c = presets.findByName (e.getStringAttribute ("presetName"));
+        for (auto o : { PresetManager::Current::factory, PresetManager::Current::user, PresetManager::Current::elsewhere })
+            if (e.getStringAttribute ("presetFrom") == kPresetFrom[o])
+                c.origin = o;
+        return c;
+    }
 }
 
 //==============================================================================
@@ -37,6 +55,47 @@ private:
     FxAudioProcessor& owner;
     std::vector<Edit> edits;
     bool done = false;
+};
+
+/** The part of a preset load that is no parameter: which preset the box shows and Save writes over. */
+class FxAudioProcessor::PresetStep : public juce::UndoableAction
+{
+public:
+    PresetStep (FxAudioProcessor& p, const PresetManager::Current& b, const PresetManager::Current& a) : owner (p), before (b), after (a) {}
+    bool perform() override { owner.presets.setCurrent (after); return true; }
+    bool undo() override    { owner.presets.setCurrent (before); return true; }
+
+private:
+    FxAudioProcessor& owner;
+    const PresetManager::Current before, after;
+};
+
+/** Copy to the other slot. What is overwritten there (settings, preset name, its own history) is kept in here and
+    changes places with the copy on every Undo and Redo, so nothing done in either of them gets lost. */
+class FxAudioProcessor::CopyStep : public juce::UndoableAction
+{
+public:
+    explicit CopyStep (FxAudioProcessor& p) : owner (p), slot (1 - p.abActive), state (p.apvts.copyState()), preset (p.presets.getCurrent()) {}
+    bool perform() override { exchange(); return true; }
+    bool undo() override    { exchange(); return true; }
+
+private:
+    void exchange()
+    {
+        {
+            const juce::ScopedLock sl (owner.abLock);
+            std::swap (owner.abSlot[slot], state);
+            std::swap (owner.abPreset[slot], preset);
+        }
+        std::swap (owner.history[slot], history);
+        owner.slotStateChanged();
+    }
+
+    FxAudioProcessor& owner;
+    const int slot;
+    juce::ValueTree state;
+    PresetManager::Current preset;
+    std::unique_ptr<juce::UndoManager> history { std::make_unique<juce::UndoManager>() };
 };
 
 //==============================================================================
@@ -88,6 +147,10 @@ FxAudioProcessor::FxAudioProcessor()
             p->setValueNotifyingHost (1.0f);
     for (auto* p : getParameters())
         p->addListener (this);
+    presets.onLoaded = [this] (const PresetManager::Current& before)
+    {
+        history[abActive]->perform (new PresetStep (*this, before, presets.getCurrent()));
+    };
 }
 
 FxAudioProcessor::~FxAudioProcessor()
@@ -563,7 +626,7 @@ void FxAudioProcessor::writeDiagnostics()
 //==============================================================================
 void FxAudioProcessor::beginUserAction()
 {
-    history[abActive].beginNewTransaction();
+    history[abActive]->beginNewTransaction();
     ++userActions;
 }
 
@@ -579,8 +642,8 @@ void fx::beginEarlyUserAction (juce::AudioProcessor& p)
         f->beginUserActionEarly();
 }
 
-void FxAudioProcessor::undo() { history[abActive].undo(); }
-void FxAudioProcessor::redo() { history[abActive].redo(); }
+void FxAudioProcessor::undo() { history[abActive]->undo(); }
+void FxAudioProcessor::redo() { history[abActive]->redo(); }
 
 void FxAudioProcessor::parameterGestureChanged (int index, bool starting)
 {
@@ -612,7 +675,7 @@ void FxAudioProcessor::parameterGestureChanged (int index, bool starting)
     openEdits.clear();
     openGestures = 0;
     if (! changed.empty())
-        history[abActive].perform (new Edits (*this, std::move (changed)));
+        history[abActive]->perform (new Edits (*this, std::move (changed)));
 }
 
 void FxAudioProcessor::applyEdits (const std::vector<Edit>& edits, bool forward)
@@ -643,6 +706,7 @@ void FxAudioProcessor::selectSlot (int slot)
     {
         const juce::ScopedLock sl (abLock);
         abSlot[abActive] = apvts.copyState();
+        abPreset[abActive] = presets.getCurrent();
         if (abSlot[slot].isValid())
         {
             // A and B are two sound settings. What presets leave alone (bypasses, solo, Delta, the analyzer and masking
@@ -658,20 +722,46 @@ void FxAudioProcessor::selectSlot (int slot)
                         c.setProperty ("value", p->convertFrom0to1 (p->getValue()), nullptr);
             }
             apvts.replaceState (tree);
+            presets.setCurrent (abPreset[slot]);
         }
         abActive = slot;
     }
-    history[slot].beginNewTransaction();
+    history[slot]->beginNewTransaction();
     slotStateChanged();
+}
+
+bool FxAudioProcessor::soundsLike (const juce::ValueTree& slot) const
+{
+    for (auto* p : getParameters())
+    {
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
+        if (rp == nullptr || pid::isGlobal (rp->getParameterID()))
+            continue;
+        const auto c = slot.getChildWithProperty ("id", rp->getParameterID());
+        if (! c.isValid() || std::abs (rp->convertTo0to1 ((float) c.getProperty ("value")) - rp->getValue()) > 1.0e-6f)
+            return false;
+    }
+    return true;
 }
 
 void FxAudioProcessor::copyActiveToOther()
 {
+    const int other = 1 - abActive;
+    if (abSlot[other].isValid())
+    {
+        if (soundsLike (abSlot[other]) && abPreset[other] == presets.getCurrent())
+            return;
+        history[abActive]->beginNewTransaction();
+        history[abActive]->perform (new CopyStep (*this));
+        history[abActive]->beginNewTransaction();
+        return;
+    }
+    // the other slot has not been used yet and would have started out with these settings: nothing is overwritten
     {
         const juce::ScopedLock sl (abLock);
-        abSlot[1 - abActive] = apvts.copyState();
+        abSlot[other] = apvts.copyState();
+        abPreset[other] = presets.getCurrent();
     }
-    history[1 - abActive].clearUndoHistory();      // its steps were about settings that are gone now
     slotStateChanged();
 }
 
@@ -679,7 +769,7 @@ void FxAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement root ("PluginState");
     root.setAttribute ("version", 1);
-    root.setAttribute ("presetName", presets.getCurrentName());
+    writePreset (root, presets.getCurrent());
     root.setAttribute ("uiW", uiWidth);
     root.setAttribute ("uiH", uiHeight);
     root.setAttribute ("uiZoom", uiZoom);
@@ -707,7 +797,12 @@ void FxAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         for (int s = 0; s < 2; ++s)
             if (abSlot[s].isValid())
                 if (auto xml = abSlot[s].createXml())
-                    root.createNewChildElement ("AB" + juce::String (s))->addChildElement (xml.release());
+                {
+                    auto* holder = root.createNewChildElement ("AB" + juce::String (s));
+                    if (s != abActive)
+                        writePreset (*holder, abPreset[s]);
+                    holder->addChildElement (xml.release());
+                }
     }
     copyXmlToBinary (root, destData);
 }
@@ -753,12 +848,12 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
         }
         apvts.replaceState (tree);
     }
-    history[0].clearUndoHistory();
-    history[1].clearUndoHistory();
+    history[0]->clearUndoHistory();
+    history[1]->clearUndoHistory();
     openEdits.clear();
     openGestures = 0;
 
-    presets.setCurrentFromState (xml->getStringAttribute ("presetName"));
+    presets.setCurrent (readPreset (*xml, presets));
     uiWidth = xml->getIntAttribute ("uiW", uiWidth);
     uiHeight = xml->getIntAttribute ("uiH", uiHeight);
     uiZoom = xml->getIntAttribute ("uiZoom", uiZoom);
@@ -777,9 +872,12 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     for (int s = 0; s < 2; ++s)
     {
         abSlot[s] = {};
+        abPreset[s] = presets.getCurrent();
         if (auto* holder = xml->getChildByName ("AB" + juce::String (s)))
             if (auto* inner = holder->getFirstChildElement())
             {
+                if (holder->hasAttribute ("presetName"))
+                    abPreset[s] = readPreset (*holder, presets);
                 abSlot[s] = juce::ValueTree::fromXml (*inner);
                 for (int i = 0; i < abSlot[s].getNumChildren(); ++i)
                     useDefaultForNaN (abSlot[s].getChild (i));

@@ -1,5 +1,6 @@
 #include "Presets.h"
 
+#include <atomic>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -66,7 +67,7 @@ namespace
 
 PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s) : state (s)
 {
-    currentName = juce::String::fromUTF8 (factory()[0].name);
+    current = { juce::String::fromUTF8 (factory()[0].name), Current::factory };
     refresh();
 }
 
@@ -89,6 +90,9 @@ void PresetManager::setUserDirectoryForTesting (const juce::File& dir)
     userDirectoryOverride() = dir;
 }
 
+static std::atomic<int> folderChanges { 0 };
+int PresetManager::getFolderChanges() noexcept { return folderChanges.load(); }
+
 void PresetManager::refresh()
 {
     userFiles.clear();
@@ -106,6 +110,7 @@ void PresetManager::refresh()
         } cmp;
         userFiles.sort (cmp);
     }
+    currentIndex = indexOf (current);      // (it can have moved, or be gone)
 }
 
 int PresetManager::getNumFactory() const { return (int) factory().size(); }
@@ -120,12 +125,42 @@ juce::StringArray PresetManager::getNames() const
     return names;
 }
 
-juce::String PresetManager::getCurrentName() const { return currentName; }
-
-void PresetManager::setCurrentFromState (const juce::String& name)
+int PresetManager::indexOf (const Current& c) const
 {
-    currentName = name;
-    currentIndex = getNames().indexOf (name);
+    if (c.origin == Current::factory)
+    {
+        for (size_t i = 0; i < factory().size(); ++i)
+            if (c.name == juce::String::fromUTF8 (factory()[i].name))
+                return (int) i;
+    }
+    else if (c.origin == Current::user)
+    {
+        // (compared as files: upper and lower case are the same to Windows and macOS)
+        const int i = userFiles.indexOf (getUserDirectory().getChildFile (c.name + ".xml"));
+        if (i >= 0)
+            return getNumFactory() + i;
+    }
+    return -1;
+}
+
+void PresetManager::setCurrent (const Current& c)
+{
+    current = c;
+    currentIndex = indexOf (c);
+}
+
+PresetManager::Current PresetManager::findByName (const juce::String& name) const
+{
+    const Current f { name, Current::factory };
+    return indexOf (f) >= 0 ? f : Current { name, Current::user };
+}
+
+void PresetManager::loaded (const Current& c)
+{
+    const auto before = current;
+    setCurrent (c);
+    if (onLoaded != nullptr && before != current)
+        onLoaded (before);
 }
 
 // presets leave the view / bypass settings alone, and the Source too while Source Lock is on
@@ -169,44 +204,42 @@ void PresetManager::applyTree (const juce::ValueTree& tree)
     apply (values);
 }
 
-void PresetManager::load (int index)
+bool PresetManager::load (int index)
 {
     const int nF = getNumFactory();
     if (index < 0 || index >= nF + userFiles.size())
-        return;
+        return false;
+    if (index >= nF)
+        return loadFromFile (userFiles[index - nF]);
 
-    if (index < nF)
-    {
-        Values values;
-        for (auto& kv : factory()[(size_t) index].values)
-            values[kv.first] = (float) kv.second;
-        apply (values);
-    }
-    else
-    {
-        if (auto xml = juce::XmlDocument::parse (userFiles[index - nF]))
-        {
-            auto tree = juce::ValueTree::fromXml (*xml);
-            if (tree.hasType (state.state.getType()))
-                applyTree (tree);
-        }
-    }
-    currentIndex = index;
-    currentName = getNames()[index];
+    Values values;
+    for (auto& kv : factory()[(size_t) index].values)
+        values[kv.first] = (float) kv.second;
+    apply (values);
+    loaded ({ getNames()[index], Current::factory });
+    return true;
 }
 
-void PresetManager::step (int delta)
+bool PresetManager::step (int delta)
 {
     const int n = getNumFactory() + userFiles.size();
-    if (n == 0)
-        return;
-    load (((currentIndex < 0 ? 0 : currentIndex) + delta + n) % n);
+    int i = juce::jmax (0, currentIndex);
+    for (int tries = 0; tries < n; ++tries)      // (past a file that cannot be loaded, not stuck in front of it)
+    {
+        i = (i + delta + n) % n;
+        if (load (i))
+            return true;
+    }
+    return false;
 }
 
 bool PresetManager::saveToFile (const juce::File& file)
 {
     auto xml = state.copyState().createXml();
-    return xml != nullptr && file.getParentDirectory().createDirectory() && xml->writeTo (file);
+    if (xml == nullptr || ! file.getParentDirectory().createDirectory() || ! xml->writeTo (file))
+        return false;
+    ++folderChanges;             // (it may be the user folder)
+    return true;
 }
 
 bool PresetManager::isFactoryName (const juce::String& name) const
@@ -234,8 +267,7 @@ bool PresetManager::saveUser (const juce::String& rawName)
     if (! saveToFile (getUserDirectory().getChildFile (name + ".xml")))
         return false;
     refresh();
-    currentName = name;
-    currentIndex = getNames().indexOf (name);
+    setCurrent ({ name, Current::user });
     return true;
 }
 
@@ -248,8 +280,12 @@ bool PresetManager::loadFromFile (const juce::File& file)
     if (! tree.hasType (state.state.getType()))
         return false;
     applyTree (tree);
-    currentName = file.getFileNameWithoutExtension();
-    currentIndex = getNames().indexOf (currentName);
+    // A file from anywhere else is none of the user's presets, also if one of them has the same name: Save would write
+    // over that one.
+    const bool own = file.hasFileExtension ("xml") && file.getParentDirectory() == getUserDirectory();
+    if (own && ! userFiles.contains (file))
+        refresh();
+    loaded ({ file.getFileNameWithoutExtension(), own ? Current::user : Current::elsewhere });
     return true;
 }
 
@@ -261,14 +297,19 @@ bool PresetManager::importFile (const juce::File& file)
     auto dir = getUserDirectory();
     if (! dir.createDirectory())
         return false;
-    const auto dest = dir.getChildFile (file.getFileNameWithoutExtension() + ".xml");
-    if (dest != file && ! file.copyFileTo (dest))
-        return false;
+    const auto name = file.getFileNameWithoutExtension();
+    auto dest = dir.getChildFile (name + ".xml");
+    if (dest != file)
+    {
+        // Never over another preset, and not under a factory preset's name. (The same file once more is no other one.)
+        for (int n = 2; isFactoryName (dest.getFileNameWithoutExtension()) || (dest.exists() && ! dest.hasIdenticalContentTo (file)); ++n)
+            dest = dir.getChildFile (name + " (" + juce::String (n) + ").xml");
+        if (! dest.exists() && ! file.copyFileTo (dest))
+            return false;
+        ++folderChanges;
+    }
     refresh();
-    const int idx = getNames().indexOf (dest.getFileNameWithoutExtension());
-    if (idx >= 0)
-        load (idx);
-    return idx >= 0;
+    return loadFromFile (dest);
 }
 
 } // namespace fx

@@ -410,6 +410,11 @@ if want('dyn'):
     check('Split key, width Band: loud 100 Hz outside the band', g, '|x| <= 0.3', abs(g) <= 0.3)
     g = gain_of(['B3 Key Source=External', 'B3 Key Width=Band'], sc=st(tone(100, -3, 3)))
     check('External key, width Band: key at 100 Hz', g, '|x| <= 0.3', abs(g) <= 0.3)
+    for side in (0, 1):
+        sc = np.zeros((3 * SR, 2)); sc[:, side] = tone(1000, -3, 3)
+        y, _ = run(quiet[:, None], com + ['B3 Key Source=External'], sc=sc)
+        g = tone_level(y[seg, 0], 1000) + 40
+        check(f'mono track, stereo sidechain, key only on the {("left", "right")[side]}: reduction', g, '-12 +- 0.3', abs(g + 12) <= 0.3)
 
 # ================================================================ global dynamics
 if want('gdyn'):
@@ -460,6 +465,32 @@ if want('gdyn'):
     j = np.argmax(g[lat + 2 * SR:] >= -12 * np.exp(-1)) / SR * 1000
     check('attack 30 ms', i, '30 +- 20 %', abs(i - 30) <= 6, 'ms')
     check('release 300 ms', j, '311 +- 15 %', abs(j - 311) <= 48, 'ms')
+    for side in (0, 1):
+        sc = np.zeros((3 * SR, 2)); sc[:, side] = tone(300, -10, 3)
+        y, _ = run(tone(1000, -36, 3)[:, None], gd + ['Global Dyn Key=External', 'Global Dyn Range T=-20', 'Global Dyn Range Tn=-20', 'Global Dyn Ratio T=20',
+                                                      'Global Dyn Ratio Tn=20'], sc=sc)
+        g = tone_level(y[seg, 0], 1000) + 36
+        check(f'mono track, stereo sidechain, key only on the {("left", "right")[side]}: reduction', g, '-19 +- 0.3', abs(g + 19) <= 0.3)
+    # Routing changed while it plays: the band filters must not let go of what they remember at the old level
+    loud = gd + [f'Global Dyn {n} {s_}={v}' for s_ in ('T', 'Tn') for n, v in (('Range', '-12'), ('Thresh', '-50'), ('Ratio', '20'))]
+    s = tone(200, -12, 3)
+    hp = butter(8, 5000, 'highpass', fs=SR, output='sos')
+    for gain in (6, 12):
+        for a, b in (('Pre', 'Post'), ('Post', 'Pre')):
+            y, _ = run(st(s), loud + [f'Global Dyn Routing={a}', 'B2 Active=@1', 'B2 Type=Peak', 'B2 Freq=200', f'B2 Gain T={gain}', f'B2 Gain Tn={gain}'],
+                       extra=['--change', '2', f'Global Dyn Routing={b}'])
+            h = db(np.abs(sosfilt(hp, y[:, 0])[int(1.99 * SR):int(2.3 * SR)]).max())
+            check(f'Routing {a} -> {b} during a 200 Hz tone, band +{gain} dB: peak above 5 kHz', h, '<= -100', h <= -100)
+    # switched off while it holds the level down: it lets go as fast as a band does, whatever Release says
+    s = tone(1000, -12, 5)
+    for name, change in (('Global Dyn off', ['Global Dyn=Off']), ('Range back to 0', ['Global Dyn Range T=0', 'Global Dyn Range Tn=0'])):
+        extra = []
+        for c_ in change:
+            extra += ['--change', '2', c_]
+        y, log = run(st(s), loud + ['Global Dyn Release T=5 s', 'Global Dyn Release Tn=5 s'], extra=extra)
+        g = 20 * np.log10(np.abs(hilbert(y[:, 0])) / 10 ** (-12 / 20) + 1e-9)[SR:-SR // 10]
+        t = (np.flatnonzero(g < -0.5)[-1] / SR - 1.0) * 1000
+        check(f'{name}, Release 5 s: within 0.5 dB after', t, '<= 250', t <= 250, 'ms')
 
 # ================================================================ panning
 if want('pan'):

@@ -162,6 +162,7 @@ private:
     void bandChunk (int b, int s, double* const* sig, int off, int len) noexcept;
     void globalDynChunk (int s, double* const* sig, int off, int len) noexcept;
     const double* const* keySignal (int key, int s) const noexcept;
+    void fitBandsToGlobalDynOrder() noexcept;
 
     double sr = 48000.0;
     int nCh = 2;
@@ -173,6 +174,7 @@ private:
     // global dynamics
     double gdEnv[2] {}, gdDyn[2] {}, gdLin[2] { 1.0, 1.0 };
     int gdHold[2] {};
+    bool gdWasPost = false;
 
     // master
     Smooth mtx[2][4], mute[2], soloMix, phaseG, bypassMix, deltaMix;
@@ -188,7 +190,7 @@ private:
 
     // sidechain delay (aligns the external key with the delayed streams)
     std::vector<double> scRing[2];
-    int scPos = 0;
+    int scPos = 0, scCh = 2;    // channels of the external key: a mono track listens to both sides of a stereo sidechain
 
     // work buffers
     double inBuf[2][kSlice], delayed[2][kSlice], sT[2][kSlice], sN[2][kSlice], rawT[2][kSlice], rawN[2][kSlice],

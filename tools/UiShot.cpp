@@ -2162,5 +2162,66 @@ static int coreChecks (const File& testRoot)
     check ("a preset saved by another instance: every window can tell", PresetManager::getFolderChanges() != changes);
     a.reset();
     b.reset();
+
+    // ---- two tracks with the same name as masking reference
+    {
+        auto& reg = Registry::get();
+        auto track = [] { return std::make_unique<FxAudioProcessor>(); };
+        auto listener = track(), first = track(), second = track();
+        restore (*second, stateOf (*first));               // the host duplicated the track
+        const auto n1 = reg.getName (first->getSlotIndex()), n2 = reg.getName (second->getSlotIndex());
+        check ("a duplicated track in the list of references: \"" + n1 + "\", \"" + n2 + "\"", n1 == "Futaba 2" && n2 == "Futaba 2 (2)");
+        auto third = track();
+        third->setInstanceName ("Futaba 2 (2)");
+        check ("  one that is really called that: \"" + reg.getName (second->getSlotIndex()) + "\", \"" + reg.getName (third->getSlotIndex()) + "\"",
+               reg.getName (second->getSlotIndex()) == "Futaba 2 (3)" && reg.getName (third->getSlotIndex()) == "Futaba 2 (2)");
+        third.reset();
+
+        auto ref = [&] (FxAudioProcessor& p) { return roundToInt (p.apvts.getRawParameterValue (pid::maskRef)->load()) - 2; };
+        auto choose = [&] (FxAudioProcessor& p, int slot) { auto* q = p.apvts.getParameter (pid::maskRef); q->setValueNotifyingHost (q->convertTo0to1 ((float) slot + 2.0f)); };
+        choose (*listener, second->getSlotIndex());
+        const auto sl = stateOf (*listener), s1 = stateOf (*first), s2 = stateOf (*second);
+        for (int order = 0; order < 2; ++order)
+        {
+            listener.reset(); first.reset(); second.reset();
+            if (order == 0) { listener = track(); restore (*listener, sl); }
+            first = track(); restore (*first, s1);
+            if (order == 1) { listener = track(); restore (*listener, sl); }
+            const int early = ref (*listener);
+            second = track(); restore (*second, s2);
+            listener->resolvePendingReference();
+            check ("  the second chosen, the session loaded again (" + String (order == 0 ? "the listening track first" : "in between") + "): slot "
+                       + String (ref (*listener)) + ", the second is in " + String (second->getSlotIndex()),
+                   early < 0 && ref (*listener) == second->getSlotIndex());
+        }
+    }
+
+    // ---- masking detection at 384 kHz hears what it hears at 48
+    {
+        std::vector<float> levels[2];
+        for (int k = 0; k < 2; ++k)
+        {
+            const double rate = k == 0 ? 48000.0 : 384000.0;
+            auto analyzer = std::make_unique<BandAnalyzer>();
+            std::vector<std::atomic<float>> now ((size_t) kMaskBands), average ((size_t) kMaskBands);
+            std::atomic<float> tonality { 0.0f };
+            std::vector<double> tone ((size_t) rate);
+            for (size_t i = 0; i < tone.size(); ++i)
+                tone[i] = 0.5 * std::sin (2.0 * MathConstants<double>::pi * 1000.0 * (double) i / rate) + 0.1 * std::sin (2.0 * MathConstants<double>::pi * 90.0 * (double) i / rate);
+            analyzer->prepare (rate);
+            analyzer->push (tone.data(), nullptr, (int) tone.size(), now.data(), average.data(), tonality, nullptr);
+            for (auto& v : now)
+                levels[k].push_back (v.load());
+        }
+        float worst = 0.0f, loudest = -200.0f;
+        for (size_t i = 0; i < levels[0].size(); ++i)
+        {
+            loudest = jmax (loudest, levels[1][i]);
+            if (levels[0][i] > -50.0f)
+                worst = jmax (worst, std::abs (levels[0][i] - levels[1][i]));
+        }
+        check ("masking levels of two tones at 384 kHz and at 48 kHz: " + String (worst, 3) + " dB apart, the louder tone reads " + String (loudest, 1) + " dB",
+               worst < 0.1f && loudest > -8.0f && loudest < -5.0f);
+    }
     return fails;
 }

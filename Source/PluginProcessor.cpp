@@ -136,6 +136,7 @@ FxAudioProcessor::FxAudioProcessor()
     slotIndex = reg.acquire();
     instanceName = juce::String (JucePlugin_Name) + " " + juce::String (slotIndex >= 0 ? slotIndex + 1 : reg.getNumInstances());
     publishName();
+    reg.claimId (slotIndex, instanceId);
     alwaysPublish = diagnosticsDir().isNotEmpty();
     if (slotIndex >= 0)
         engine.setPublishSlot (&reg.slot (slotIndex));
@@ -507,12 +508,13 @@ void FxAudioProcessor::resolvePendingReference()
 {
     if (pendingRefName.isEmpty())
         return;
-    const int found = Registry::get().findByName (pendingRefName, slotIndex);
+    const auto& reg = Registry::get();
+    const int found = pendingRefId.isNotEmpty() ? reg.findById (pendingRefId, slotIndex) : reg.findByName (pendingRefName, slotIndex);
     if (found >= 0)
     {
         if (auto* p = apvts.getParameter (pid::maskRef))
             p->setValueNotifyingHost (p->convertTo0to1 ((float) (found + 2)));
-        pendingRefName = {};
+        referencePicked();
     }
 }
 
@@ -780,12 +782,20 @@ void FxAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setAttribute ("uiCurveGroup", uiCurveGroup);
     root.setAttribute ("instanceName", instanceName);
     {
-        // the reference is remembered by name: slot numbers do not survive a reload
-        juce::String refName = pendingRefName;
+        // the reference is remembered by name: slot numbers do not survive a reload. If there are several instances of
+        // that name, its id says which of them.
+        auto& reg = Registry::get();
+        auto refName = pendingRefName, refId = pendingRefId;
         const int r = rMaskRef != nullptr ? juce::roundToInt (rMaskRef->load()) : 0;
-        if (r >= 2 && Registry::get().slot (r - 2).used.load())
-            refName = Registry::get().getName (r - 2);
+        if (r >= 2 && reg.slot (r - 2).used.load())
+        {
+            refName = reg.getPlainName (r - 2);
+            refId = reg.findByName (refName, slotIndex) < 0 ? reg.getId (r - 2) : juce::String();
+        }
+        root.setAttribute ("instanceId", instanceId);
         root.setAttribute ("maskRefName", refName);
+        if (refId.isNotEmpty())
+            root.setAttribute ("maskRefId", refId);
     }
 
     if (auto xml = apvts.copyState().createXml())
@@ -864,7 +874,12 @@ void FxAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     uiCurveGroup = xml->getIntAttribute ("uiCurveGroup", uiCurveGroup);
     if (xml->hasAttribute ("instanceName"))
         setInstanceName (xml->getStringAttribute ("instanceName"));
+    // (an id that is taken: this is a copy of a track that is still there, and it keeps the id it has)
+    const auto id = xml->getStringAttribute ("instanceId");
+    if (id.isNotEmpty() && Registry::get().claimId (slotIndex, id))
+        instanceId = id;
     pendingRefName = xml->getStringAttribute ("maskRefName");
+    pendingRefId = xml->getStringAttribute ("maskRefId");
     resolvePendingReference();
 
     const juce::ScopedLock sl (abLock);

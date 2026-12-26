@@ -51,7 +51,7 @@ int Registry::acquire()
             s.maskingOn.store (false);
             s.hasSidechain.store (false);
             s.serial.store (nextSerial++);
-            names[i] = {};
+            names[i] = ids[i] = {};
             s.used.store (true);
             return i;
         }
@@ -66,7 +66,7 @@ void Registry::release (int i)
     const juce::ScopedLock sl (lock);
     slots[i].used.store (false);
     slots[i].maskingOn.store (false);
-    names[i] = {};
+    names[i] = ids[i] = {};
 }
 
 void Registry::addListener (TrackingListener* l)
@@ -99,12 +99,64 @@ void Registry::setName (int i, const juce::String& name)
     names[i] = name;
 }
 
-juce::String Registry::getName (int i) const
+juce::String Registry::getPlainName (int i) const
 {
     if (i < 0 || i >= kMaxInstances)
         return {};
     const juce::ScopedLock sl (lock);
     return names[i];
+}
+
+juce::String Registry::getName (int i) const
+{
+    if (i < 0 || i >= kMaxInstances)
+        return {};
+    const juce::ScopedLock sl (lock);
+    auto isTaken = [this] (const juce::String& text)
+    {
+        for (int k = 0; k < kMaxInstances; ++k)
+            if (slots[k].used.load() && names[k] == text)
+                return true;
+        return false;
+    };
+    auto text = names[i];
+    int number = 1;
+    for (int k = 0; k < i; ++k)
+    {
+        if (! slots[k].used.load() || names[k] != names[i])
+            continue;
+        do text = names[i] + " (" + juce::String (++number) + ")";
+        while (isTaken (text));          // (somebody is really called that)
+    }
+    return text;
+}
+
+bool Registry::claimId (int i, const juce::String& id)
+{
+    const juce::ScopedLock sl (lock);
+    for (int k = 0; k < kMaxInstances; ++k)
+        if (k != i && slots[k].used.load() && ids[k] == id)
+            return false;
+    if (i >= 0 && i < kMaxInstances)
+        ids[i] = id;
+    return true;
+}
+
+juce::String Registry::getId (int i) const
+{
+    if (i < 0 || i >= kMaxInstances)
+        return {};
+    const juce::ScopedLock sl (lock);
+    return ids[i];
+}
+
+int Registry::findById (const juce::String& id, int except) const
+{
+    const juce::ScopedLock sl (lock);
+    for (int i = 0; i < kMaxInstances; ++i)
+        if (i != except && slots[i].used.load() && ids[i] == id)
+            return i;
+    return -1;
 }
 
 int Registry::findByName (const juce::String& name, int except) const
@@ -152,6 +204,9 @@ void BandAnalyzer::prepare (double sr)
     fft = std::make_unique<juce::dsp::FFT> (order);
     ring.assign ((size_t) N, 0.0f);
     work.assign ((size_t) (2 * N), 0.0f);
+    // performRealOnlyForwardTransform() takes its work space from the stack, but above 16384 points (sample rates over
+    // 240 kHz) from the heap: nothing for the audio thread. There push() does the same transform with this one.
+    workComplex.assign (N > 16384 ? (size_t) N : (size_t) 0, juce::dsp::Complex<float>());
     window.resize ((size_t) N);
     double sumSq = 0.0;
     for (int i = 0; i < N; ++i)
@@ -195,7 +250,16 @@ void BandAnalyzer::push (const double* a, const double* b, int n, std::atomic<fl
         for (int j = 0; j < N; ++j)
             w[j] = ring[(size_t) ((pos + j) % N)] * window[(size_t) j];
         std::fill (w + N, w + 2 * N, 0.0f);
-        fft->performRealOnlyForwardTransform (w, true);
+        if (workComplex.empty())
+        {
+            fft->performRealOnlyForwardTransform (w, true);
+        }
+        else
+        {
+            for (int j = 0; j < N; ++j)
+                workComplex[(size_t) j] = { w[j], 0.0f };
+            fft->perform (workComplex.data(), reinterpret_cast<juce::dsp::Complex<float>*> (w), false);
+        }
 
         float bands[kMaskBands] {}, peaks[kMaskBands] {};
         int counts[kMaskBands] {};

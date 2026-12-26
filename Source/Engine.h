@@ -58,7 +58,7 @@ double dynamicsGainDb (double levelDb, double threshDb, double ratio, double ran
 /** Single-writer ring the editor reads the newest samples from (analyzer). */
 struct AnalysisRing
 {
-    static constexpr int kSize = 32768;
+    static constexpr int kMaxOrder = 15, kSize = 1 << kMaxOrder;     // no FFT of what is read from here can be longer
     float buf[kSize] {};
     std::atomic<juce::uint32> writePos { 0 };
 

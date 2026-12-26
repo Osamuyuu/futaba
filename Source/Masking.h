@@ -56,8 +56,14 @@ public:
     SharedSlot& slot (int i) noexcept { return slots[juce::jlimit (0, kMaxInstances - 1, i)]; }
 
     void setName (int slot, const juce::String& name);
-    juce::String getName (int slot) const;
+    juce::String getPlainName (int slot) const;
+    juce::String getName (int slot) const;                             // to choose from: the second "Bass" is "Bass (2)"
     int findByName (const juce::String& name, int exceptSlot) const;   // -1 unless exactly one match
+
+    // Names need not be unique (a duplicated track, two tracks called "Bass"), an instance's id is.
+    bool claimId (int slot, const juce::String& id);                   // false: another instance has it
+    juce::String getId (int slot) const;
+    int findById (const juce::String& id, int exceptSlot) const;       // -1: not there (yet)
 
     bool anyMaskingOn() const noexcept;
 
@@ -68,7 +74,7 @@ public:
 private:
     Registry();
     SharedSlot slots[kMaxInstances];
-    juce::String names[kMaxInstances];
+    juce::String names[kMaxInstances], ids[kMaxInstances];
     std::vector<TrackingListener*> listeners;
     juce::uint32 nextSerial = 1;
     std::atomic<bool> tracking { false };
@@ -88,6 +94,7 @@ public:
 private:
     std::unique_ptr<juce::dsp::FFT> fft;
     std::vector<float> ring, window, work;
+    std::vector<juce::dsp::Complex<float>> workComplex;     // only for the sizes above juce's own work space
     std::vector<int> binBand;
     int N = 4096, hop = 2048, pos = 0, count = 0;
     float norm = 1.0f, tonSmooth = 0.5f;

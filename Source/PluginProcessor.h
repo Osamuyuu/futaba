@@ -79,7 +79,7 @@ public:
     bool hasTrackName() const { return trackName.isNotEmpty(); }
     void setInstanceName (const juce::String&);
     void resolvePendingReference();                      // message thread: a saved reference name -> slot
-    void referencePicked() { pendingRefName = {}; }      // the user chose one by hand: stop looking for the saved name
+    void referencePicked() { pendingRefName = pendingRefId = {}; }   // the user chose one by hand: stop looking for the saved name
 
     /** Level Match: what the plug-in does to the loudness right now (dB, K-weighted, the last 3 s or so), and whether
         there is enough signal to tell. applyLevelMatch() moves both Output gains by the opposite amount. */
@@ -153,7 +153,8 @@ private:
     std::atomic<float>* rMaskRef = nullptr;
 
     int slotIndex = -1;
-    juce::String instanceName, trackName, pendingRefName;
+    juce::String instanceName, trackName, pendingRefName, pendingRefId;
+    juce::String instanceId { juce::Uuid().toString() };     // saved with the session
     std::atomic<bool> resetPending { false };
 
     // Tracking bypass on the audio thread: 5 ms fades instead of a jump in the middle of the audio

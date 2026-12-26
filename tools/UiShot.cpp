@@ -13,6 +13,7 @@
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include "TextProbe.h"
 
 using namespace juce;
 using namespace fx;
@@ -37,9 +38,9 @@ static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char
 }
 
 static int picturesNotWritten = 0;
-static void savePng (Component& c, const File& f)
+static void savePng (Component& c, const File& f, float scale = 1.0f)
 {
-    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, scale);
     f.deleteFile();
     FileOutputStream os (f);
     PNGImageFormat png;
@@ -116,6 +117,957 @@ struct HostSide : AudioProcessorListener
     int stateChanged = 0;
     void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
     void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { stateChanged += d.nonParameterStateChanged ? 1 : 0; }
+};
+
+//======================================================================================================================
+// The two views: the switch, the controls of the Simple view, what "Full (3)" counts, and the numbers both views have to
+// reach: how large and how clear every text is, that nothing is cut off or over something else, what redraws at rest.
+struct ViewTests
+{
+    const String prefix;
+    const File testRoot;
+    const AudioBuffer<float>& signal;
+    Component& stage;                                 // where the menus open
+    int fails = 0;
+
+    void check (const String& what, float got, float want, float tol)
+    {
+        const bool ok = std::abs (got - want) <= tol;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + String (got, 3) + ", want " + String (want, 3));
+    }
+    void check1 (const String& what, bool ok) { check (what, ok ? 1.0f : 0.0f, 1.0f, 0.0f); }
+
+    static void wait (int ms) { MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+    static ThemeManager& theme() { return *SharedResourcePointer<ThemeManager>(); }      // (an open window keeps it alive)
+
+    //------------------------------------------------------------------------------------------------ an instance and its window
+    struct Window
+    {
+        explicit Window (int channels = 2)
+        {
+            proc.setPlayConfigDetails (channels, channels, 48000.0, 512);
+            proc.prepareToPlay (48000.0, 512);
+            open();
+        }
+        void open() { editor.reset (proc.createEditor()); view().runTimerNow(); }
+        FxAudioProcessorEditor& ed() { return *dynamic_cast<FxAudioProcessorEditor*> (editor.get()); }
+        MainView& view() { return ed().getView(); }
+        EqPlot& plot() { return view().plot; }
+        SimpleStrip::Controls& strip() { return view().strip.getControls (view().strip.getBand()); }
+        RangedAudioParameter* param (const String& id) { return proc.apvts.getParameter (id); }
+        void set (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); }
+        void set (int b, const char* what, float v) { set (pid::band (b, what), v); }
+        float get (const String& id) { auto* p = param (id); return p->convertFrom0to1 (p->getValue()); }
+        float get (int b, const char* what) { return get (pid::band (b, what)); }
+        void tick() { wait (5); view().runTimerNow(); }
+        std::vector<float> values()
+        {
+            std::vector<float> v;
+            for (auto* p : proc.getParameters()) v.push_back (p->getValue());
+            return v;
+        }
+        void play (const AudioBuffer<float>& signal, double seconds, float gain = 1.0f)
+        {
+            AudioBuffer<float> buf (2, 512);
+            MidiBuffer midi;
+            for (int k = 0; k < (int) (seconds * 48000.0 / 512.0); ++k)
+            {
+                position = position + 1024 > signal.getNumSamples() ? 0 : position + 512;
+                for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, signal.getReadPointer (c, position), 512, gain);
+                proc.processBlock (buf, midi);
+                if (k % 8 == 7) { wait (10); view().runTimerNow(); }
+            }
+            tick();
+        }
+
+        std::unique_ptr<FxAudioProcessor> owner = std::make_unique<FxAudioProcessor>();
+        FxAudioProcessor& proc = *owner;
+        std::unique_ptr<AudioProcessorEditor> editor;
+        int position = 0;
+    };
+
+    //------------------------------------------------------------------------------------------------ the mouse
+    static MouseEvent at (Component& c, Point<float> pos, Point<float> down, int clicks, bool dragged, int mods = ModifierKeys::leftButtonModifier)
+    {
+        return MouseEvent (Desktop::getInstance().getMainMouseSource(), pos, ModifierKeys (mods), MouseInputSource::defaultPressure,
+                           MouseInputSource::defaultOrientation, MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
+                           &c, &c, Time::getCurrentTime(), down, Time::getCurrentTime(), clicks, dragged);
+    }
+    static void drag (Window& w, Component& c, Point<float> a, Point<float> b, int mods = ModifierKeys::leftButtonModifier)
+    {
+        c.mouseDown (at (c, a, a, 1, false, mods));
+        w.view().mouseDown (at (c, a, a, 1, false, mods));
+        for (int s = 1; s <= 6; ++s)
+            c.mouseDrag (at (c, a + (b - a) * ((float) s / 6.0f), a, 1, true, mods));
+        c.mouseUp (at (c, b, a, 1, a != b, mods));
+        w.view().mouseUp (at (c, b, a, 1, a != b, mods));
+        w.tick();
+    }
+    static void click (Window& w, Component& c, Point<float> a, int mods = ModifierKeys::leftButtonModifier) { drag (w, c, a, a, mods); }
+    static void press (Window& w, Button& b)
+    {
+        const Point<float> c0 (2.0f, 2.0f);
+        w.view().mouseDown (at (b, c0, c0, 1, false));
+        b.triggerClick();
+        wait (5);
+        w.view().mouseUp (at (b, c0, c0, 1, false));
+        w.tick();
+    }
+    Component* openMenu()
+    {
+        for (auto* c : stage.getChildren())
+            if (c->getName() == "menu") return c;
+        return nullptr;
+    }
+
+    //------------------------------------------------------------------------------------------------ a setting that shows a lot
+    static void showcase (Window& w)
+    {
+        w.proc.presets.load (0);
+        w.set (pid::source, 1.0f);
+        w.set (0, "on", 1.0f); w.set (0, "freq", 35.0f); w.set (0, "freq2", 35.0f); w.set (0, "slope", 2.0f);
+        w.set (1, "on", 1.0f); w.set (1, "freq", 75.0f); w.set (1, "gT", 6.0f);
+        w.set (2, "on", 1.0f); w.set (2, "freq", 320.0f); w.set (2, "gT", -1.0f); w.set (2, "gN", -5.5f); w.set (2, "qT", 1.4f); w.set (2, "qN", 1.4f);
+        w.set (4, "on", 1.0f); w.set (4, "freq", 2600.0f); w.set (4, "gT", 4.5f); w.set (4, "gN", 4.5f); w.set (4, "qT", 0.9f); w.set (4, "qN", 0.9f);
+        w.set (6, "on", 1.0f); w.set (6, "freq", 9000.0f); w.set (6, "gT", 5.0f); w.set (6, "gN", -2.0f);
+        w.plot().choose (2);
+        w.tick();
+    }
+    // the longest texts there are, and everything lit that can be lit
+    static void crowded (Window& w, int chosen)
+    {
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            w.set (b, "on", 1.0f);
+            w.set (b, "freq", b == kBandHP ? 33.3f : b == kBandLP ? 17800.0f : 110.0f * std::pow (2.6f, (float) (b - 1)));
+            w.set (b, "qT", 12.55f); w.set (b, "qN", b == 3 ? 0.55f : 12.55f);
+            if (isNumbered (b)) { w.set (b, "gT", b % 2 == 0 ? -18.5f : 12.5f); w.set (b, "gN", b % 2 == 0 ? 12.5f : -18.5f); w.set (b, "slope", 4.0f); }
+        }
+        w.set (0, "freq2", 188.8f); w.set (kBandLP, "freq2", 12500.0f); w.set (0, "slope", 4.0f);
+        w.set (1, "type", (float) Notch); w.set (5, "type", (float) Bandpass);
+        w.set (3, "dyn", (float) TriBoth); w.set (3, "rT", -18.5f); w.set (3, "rN", -24.0f); w.set (3, "pT", -100.0f); w.set (3, "pN", 100.0f);
+        w.set (pid::outT, -18.5f); w.set (pid::outN, -18.5f);
+        w.set (pid::bypass, 1.0f); w.set (pid::solo, 1.0f); w.set (pid::delta, 1.0f); w.set (pid::phase, 1.0f); w.set (pid::eqbyp, 1.0f);
+        w.set (pid::sclT, 55.0f); w.set (pid::sclN, 155.0f); w.set (pid::mpT, -100.0f); w.set (pid::mpN, 100.0f);
+        w.plot().choose (chosen);
+        w.tick();
+    }
+
+    //------------------------------------------------------------------------------------------------ 1) the switch
+    void theSwitch()
+    {
+        say ("the two views: the switch");
+        const auto file = testRoot.getChildFile ("view.settings");
+        ThemeManager::setSettingsFileForTesting (file);
+        {
+            Window a, b;
+            auto &v = a.view();
+            check1 ("no settings file yet: the Simple view", theme().isSimple() && v.strip.isVisible() && ! v.bands.isVisible() && ! file.existsAsFile());
+            const auto place = v.viewSwitch.getBounds(), gear = v.gearButton.getBounds(), size = a.ed().getBounds();
+            check1 ("  the switch is directly left of the gear", place.getRight() < gear.getX() && gear.getX() - place.getRight() < 12 && place.getY() == gear.getY());
+
+            HostSide host;
+            GestureLog log;
+            a.proc.addListener (&host);
+            for (auto* p : a.proc.getParameters()) p->addListener (&log);
+            MemoryBlock before, after;
+            a.proc.getStateInformation (before);
+            const auto values = a.values();
+            press (a, v.viewSwitch.full);
+            check1 ("Full clicked: every control is there", ! v.strip.isVisible() && v.bands.isVisible() && v.maskButton.isVisible() && v.master.delta.isVisible() && ! theme().isSimple());
+            check1 ("  the switch, the gear and the window are where they were", v.viewSwitch.getBounds() == place && v.gearButton.getBounds() == gear && a.ed().getBounds() == size);
+            check1 ("  the other open window followed", ! b.view().strip.isVisible() && b.view().bands.isVisible());
+            check1 ("  saved", file.loadFileAsString().contains ("full"));
+            press (b, b.view().viewSwitch.simple);
+            check1 ("Simple clicked in the other window: this one follows", v.strip.isVisible() && ! v.bands.isVisible() && v.viewSwitch.getBounds() == place && a.ed().getBounds() == size);
+            press (a, v.viewSwitch.full);
+            wait (30);
+            a.proc.getStateInformation (after);
+            check1 ("switching moves no parameter and opens no gesture", a.values() == values && log.begun.empty());
+            check1 ("  ... makes no undo step", ! a.proc.canUndo());
+            check1 ("  ... tells the host of no change, and the session is the same to the byte", host.stateChanged == 0 && before == after);
+            a.proc.removeListener (&host);
+            for (auto* p : a.proc.getParameters()) p->removeListener (&log);
+        }
+        {
+            Window a;
+            check1 ("every window closed, one opened: the Full view is remembered", ! theme().isSimple() && a.view().bands.isVisible());
+            theme().setTheme (ThemeId::Dark);
+            theme().setScale (1.25f);
+            theme().setSimple (true);
+        }
+        {
+            Window a;
+            check1 ("the view, the theme and the scale are kept beside each other", theme().isSimple() && currentTheme() == ThemeId::Dark && std::abs (theme().getScale() - 1.25f) < 0.001f);
+            theme().setTheme (ThemeId::Sakura);
+            theme().setScale (1.0f);
+        }
+        for (const auto* text : { "", "<PROPERTIES><VALUE name=\"view\" va", "\x01\x02 no settings at all", "<PROPERTIES><VALUE name=\"view\" val=\"sideways\"/></PROPERTIES>" })
+        {
+            file.replaceWithText (String::fromUTF8 (text));
+            Window a;
+            const bool simple = theme().isSimple() && a.view().strip.isVisible();
+            press (a, a.view().viewSwitch.full);
+            check1 ("damaged settings file (" + String (String::fromUTF8 (text).length()) + " characters): Simple; a click on Full is saved over it",
+                    simple && a.view().bands.isVisible() && file.loadFileAsString().contains ("\"full\""));
+        }
+        {
+            Window a;
+            file.setReadOnly (true);
+            theme().setSimple (true);
+            check1 ("a settings file that cannot be written: the view changes all the same", a.view().strip.isVisible());
+            file.setReadOnly (false);
+            theme().setSimple (true);
+        }
+    }
+
+    //------------------------------------------------------------------------------------------------ 2) switching with something in hand
+    void inHand()
+    {
+        say ("the two views: switched with something in hand");
+        auto w = std::make_unique<Window>();
+        theme().setSimple (true);
+        showcase (*w);
+        GestureLog log;
+        for (auto* p : w->proc.getParameters()) p->addListener (&log);
+        auto closed = [&] { return ! log.begun.empty() && log.begun.size() == log.ended.size(); };
+        auto clear = [&] { log.begun.clear(); log.ended.clear(); };
+        const Point<float> p0 (5.0f, 5.0f), p1 (5.0f, -20.0f);
+        {
+            auto& f = *w->strip().freq;
+            f.showEditor();
+            if (auto* te = f.getEditor()) te->setText ("2k", false);
+            theme().setSimple (false);
+            check1 ("a value being typed: taken over, the text box is gone", ! f.isEditing() && std::abs (w->get (2, "freq") - 2000.0f) < 1.0f && closed());
+            clear();
+            auto& f2 = w->view().bands.getColumn (2).gain->t;
+            f2.showEditor();
+            if (auto* te = f2.getEditor()) te->setText ("-7", false);
+            theme().setSimple (true);
+            check1 ("  the same the other way round", ! f2.isEditing() && std::abs (w->get (2, "gT") + 7.0f) < 0.01f && closed());
+            clear();
+        }
+        {
+            auto& f = w->strip().streams->t;
+            f.mouseDown (at (f, p0, p0, 1, false));
+            w->view().mouseDown (at (f, p0, p0, 1, false));
+            f.mouseDrag (at (f, p1, p0, 1, true));
+            const float moved = w->get (2, "gT");
+            theme().setSimple (false);
+            check1 ("a value being dragged: the drag ends, its gesture is closed", closed() && moved > -7.0f);
+            f.mouseDrag (at (f, p1 + p1, p0, 1, true));
+            f.mouseUp (at (f, p1 + p1, p0, 1, true));
+            w->view().mouseUp (at (f, p1 + p1, p0, 1, true));
+            check1 ("  the mouse, still down, moves nothing any more", std::abs (w->get (2, "gT") - moved) < 0.001f && closed());
+            clear();
+        }
+        {
+            auto& pair = *w->view().bands.getColumn (2).gain;
+            const auto grip = pair.getGripBounds().getCentre().toFloat();
+            pair.mouseDown (at (pair, grip, grip, 1, false));
+            pair.mouseDrag (at (pair, grip.translated (0.0f, -20.0f), grip, 1, true));
+            theme().setSimple (true);
+            pair.mouseUp (at (pair, grip.translated (0.0f, -20.0f), grip, 1, true));
+            check1 ("a link grip being dragged: the same", closed());
+            clear();
+        }
+        {
+            auto& plot = w->plot();
+            const auto h = plot.handlePos (6, kT);
+            plot.mouseDown (at (plot, h, h, 1, false));
+            plot.mouseDrag (at (plot, h.translated (20.0f, -30.0f), h, 1, true));
+            theme().setSimple (false);
+            const float g = w->get (6, "gT");
+            const bool ended = closed();
+            plot.mouseDrag (at (plot, h.translated (20.0f, -90.0f), h, 1, true));
+            plot.mouseUp (at (plot, h.translated (20.0f, -90.0f), h, 1, true));
+            check1 ("a band being dragged in the graph: the same", ended && closed() && std::abs (w->get (6, "gT") - g) < 0.001f);
+            clear();
+        }
+        {
+            theme().setSimple (true);
+            w->view().sourceButton.clicked();
+            const bool open = openMenu() != nullptr;
+            theme().setSimple (false);
+            wait (30);
+            check1 ("a list that is open: closed", open && openMenu() == nullptr);
+        }
+        {
+            const double t0 = Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < 40; ++i)
+                theme().setSimple (i % 2 == 0);
+            const double each = (Time::getMillisecondCounterHiRes() - t0) / 40.0;
+            check1 ("switched 40 times in a row (" + String (each, 1) + " ms each, with the settings file written)", w->view().bands.isVisible() && ! w->view().strip.isVisible());
+            theme().setSimple (true);
+            auto& f = *w->strip().q;
+            f.showEditor();
+            if (auto* te = f.getEditor()) te->setText ("3", false);
+            auto& n = w->strip().streams->n;
+            n.mouseDown (at (n, p0, p0, 1, false));
+            n.mouseDrag (at (n, p1, p0, 1, true));
+            theme().setSimple (false);
+            theme().setSimple (true);
+            for (auto* p : w->proc.getParameters()) p->removeListener (&log);
+            w->editor.reset();                        // (nothing may be left that comes back to it)
+            wait (30);
+            check1 ("  and the window closed right after it: no gesture is left open", closed());
+            w->open();
+            check1 ("  a window opened again is in order", w->view().strip.isVisible() && ! w->view().bands.isVisible());
+        }
+        theme().setSimple (true);
+    }
+
+    //------------------------------------------------------------------------------------------------ 3) the Simple view's controls
+    void field (Window& w, const String& name, ValueField& f, const StringArray& ids, const char* typed, float typedValue, float tolerance)
+    {
+        w.set (ids[0], typedValue * 0.5f);
+        for (int i = 1; i < ids.size(); ++i) w.set (ids[i], typedValue * 0.5f);
+        w.tick();
+        auto all = [&] (std::function<bool (float value, int i)> ok)
+        {
+            for (int i = 0; i < ids.size(); ++i) if (! ok (w.get (ids[i]), i)) return false;
+            return true;
+        };
+        std::vector<float> from;
+        auto note = [&] { from.clear(); for (auto& id : ids) from.push_back (w.get (id)); };
+        auto undone = [&] { w.proc.undo(); w.tick(); return all ([&] (float v, int i) { return std::abs (v - from[(size_t) i]) <= std::abs (from[(size_t) i]) * 0.002f + 0.002f; }); };
+        const Point<float> p0 (8.0f, 8.0f);
+        String bad;
+        note();
+        drag (w, f, p0, p0.translated (0.0f, -30.0f));
+        if (! all ([&] (float v, int i) { return v > from[(size_t) i]; })) bad << " drag";
+        if (! undone()) bad << " undo-of-drag";
+        MouseWheelDetails wheel {};
+        wheel.deltaY = 0.25f;
+        f.mouseWheelMove (at (f, p0, p0, 0, false, 0), wheel);
+        if (! all ([&] (float v, int i) { return v > from[(size_t) i]; })) bad << " wheel";
+        if (! undone()) bad << " undo-of-wheel";
+        f.mouseDoubleClick (at (f, p0, p0, 2, false));
+        if (! f.isEditing()) bad << " double-click";
+        else
+        {
+            f.getEditor()->setText (typed, false);
+            f.getEditor()->onReturnKey();
+            if (f.isEditing() || ! all ([&] (float v, int) { return std::abs (v - typedValue) <= tolerance; })) bad << " typing";
+        }
+        click (w, f, p0, ModifierKeys::leftButtonModifier | ModifierKeys::altModifier);
+        if (! all ([&] (float v, int i) { auto* p = w.param (ids[i]); return std::abs (v - p->convertFrom0to1 (p->getDefaultValue())) <= 0.01f; })) bad << " Alt-click";
+        // moved by automation: shown without anybody touching the control
+        for (auto& id : ids) w.set (id, typedValue);
+        w.tick();
+        const auto s = probe::shoot (w.ed());
+        const auto area = w.ed().getLocalArea (&f, f.getLocalBounds()).toFloat();
+        const auto shown = s.in (area);
+        if (shown.size() != 1 || shown[0]->text.trim() != f.getShownText() || ! w.param (ids[0])->getCurrentValueAsText().startsWith (f.getShownText())) bad << " display";
+        check1 (name + ": drag, wheel, double-click, typing, Alt-click, Undo, and the display follows" + (bad.isEmpty() ? String() : " - NOT:" + bad), bad.isEmpty());
+    }
+
+    void simpleControls()
+    {
+        say ("the Simple view: its controls");
+        Window w;
+        theme().setSimple (true);
+        w.play (signal, 0.5);
+        auto& v = w.view();
+        auto& plot = w.plot();
+        auto id = [] (int b, const char* what) { return pid::band (b, what); };
+
+        check1 ("nothing on: the graph says how to begin", probe::shoot (w.ed()).has (ko (u8"그래프를 클릭하면")));
+        click (w, plot, { plot.xForFreq (1000.0f), plot.yForGain (6.0f) });
+        const int made = plot.getChosen();
+        check1 ("a click there makes a band, and its settings are the ones shown (band " + bandLabel (made) + ")",
+                w.get (made, "on") > 0.5f && v.strip.getBand() == made && std::abs (w.get (made, "gT") - 6.0f) < 0.2f && std::abs (w.get (made, "freq") - 1000.0f) < 15.0f
+                    && w.strip().freq->isVisible() && ! probe::shoot (w.ed()).has (ko (u8"그래프를 클릭하면 그 자리에")));
+        w.proc.undo();
+        w.tick();
+        check1 ("  one Undo takes it back", w.get (made, "on") < 0.5f);
+
+        showcase (w);
+        // which band: the graph and the row are one
+        const auto h6 = plot.handlePos (6, kN);
+        click (w, plot, h6);
+        check1 ("band 6 clicked in the graph: chosen in the row", v.strip.getBand() == 6 && w.strip().streams->isVisible() && w.strip().streams->n.getParameter() == w.param (id (6, "gN")));
+        press (w, v.strip.getChip (1));
+        check1 ("chip 1 clicked: chosen in the graph too, and still on", plot.getChosen() == 1 && v.strip.getBand() == 1 && w.get (1, "on") > 0.5f);
+        press (w, v.strip.getChip (1));
+        check1 ("  clicked again: off", w.get (1, "on") < 0.5f && v.strip.getBand() == 1);
+        press (w, v.strip.getChip (1));
+        check1 ("  and on again", w.get (1, "on") > 0.5f);
+        press (w, v.strip.onButton);
+        check1 ("On clicked: off, the button says so", w.get (1, "on") < 0.5f && v.strip.onButton.getButtonText() == "Off" && w.strip().freq->isDimmed());
+        press (w, v.strip.onButton);
+        check1 ("  and on", w.get (1, "on") > 0.5f && v.strip.onButton.getButtonText() == "On" && ! w.strip().freq->isDimmed());
+        press (w, v.strip.getChip (3));
+        check1 ("a chip of a band that is off: chosen, not switched on", v.strip.getBand() == 3 && w.get (3, "on") < 0.5f);
+        drag (w, *w.strip().freq, { 8.0f, 8.0f }, { 8.0f, -20.0f });
+        check1 ("  its frequency moved: it goes on", w.get (3, "on") > 0.5f);
+        w.proc.undo();
+        w.tick();
+        check1 ("  one Undo takes back both", w.get (3, "on") < 0.5f && std::abs (w.get (3, "freq") - w.param (id (3, "freq"))->convertFrom0to1 (w.param (id (3, "freq"))->getDefaultValue())) < 1.0f);
+        click (w, *w.strip().freq, { 8.0f, 8.0f }, ModifierKeys::leftButtonModifier | ModifierKeys::altModifier);
+        check1 ("  Alt-click (a reset) leaves it off", w.get (3, "on") < 0.5f);
+
+        // every value, by every way there is
+        press (w, v.strip.getChip (2));
+        field (w, "Freq", *w.strip().freq, { id (2, "freq") }, "800", 800.0f, 0.5f);
+        field (w, "Transient", w.strip().streams->t, { id (2, "gT") }, "7.5", 7.5f, 0.01f);
+        field (w, "Tonal", w.strip().streams->n, { id (2, "gN") }, "7.5", 7.5f, 0.01f);
+        field (w, "Q (both streams)", *w.strip().q, { id (2, "qT"), id (2, "qN") }, "2.5", 2.5f, 0.01f);
+        press (w, v.strip.getChip (0));
+        field (w, "HP Freq (both streams)", *w.strip().freq, { id (0, "freq"), id (0, "freq2") }, "120", 120.0f, 0.2f);
+        field (w, "HP Transient", w.strip().streams->t, { id (0, "freq") }, "120", 120.0f, 0.2f);
+        field (w, "HP Tonal", w.strip().streams->n, { id (0, "freq2") }, "120", 120.0f, 0.2f);
+        press (w, v.strip.getChip (7));
+        field (w, "LP Freq (both streams)", *w.strip().freq, { id (7, "freq"), id (7, "freq2") }, "8k", 8000.0f, 5.0f);
+        field (w, "Output Transient", v.master.output.t, { pid::outT }, "6", 6.0f, 0.01f);
+        field (w, "Output Tonal", v.master.output.n, { pid::outN }, "6", 6.0f, 0.01f);
+        w.set (0, "freq", 40.0f); w.set (0, "freq2", 80.0f);
+        press (w, v.strip.getChip (0));
+        check1 ("HP with two cutoffs reads \"" + w.strip().freq->getShownText() + "\"", w.strip().freq->getShownText() == "40 / 80");
+        w.strip().freq->commitText ("30/60");
+        check1 ("  30/60 typed: one each", std::abs (w.get (0, "freq") - 30.0f) < 0.1f && std::abs (w.get (0, "freq2") - 60.0f) < 0.1f);
+        w.strip().freq->commitText ("50");
+        check1 ("  50 typed: both", std::abs (w.get (0, "freq") - 50.0f) < 0.1f && std::abs (w.get (0, "freq2") - 50.0f) < 0.1f);
+
+        // lists and buttons
+        auto list = [&] (const String& name, ChoiceButton& c, const String& param, int item)
+        {
+            press (w, c);
+            const bool open = openMenu() != nullptr;
+            PopupMenu::dismissAllActiveMenus();
+            wait (20);
+            c.setIndex (item);
+            const bool set2 = roundToInt (w.get (param)) == item;
+            w.set (param, (float) (item + 1));
+            w.tick();
+            const auto s = probe::shoot (w.ed());
+            check1 (name + ": a click opens the list, a choice sets it, the display follows",
+                    open && set2 && c.getIndex() == item + 1 && s.in (w.ed().getLocalArea (&c, c.getLocalBounds()).toFloat()).size() == 1
+                        && s.in (w.ed().getLocalArea (&c, c.getLocalBounds()).toFloat())[0]->text.trim() == c.getShownText());
+        };
+        list ("Slope (HP)", *w.strip().shape, id (0, "slope"), 2);
+        press (w, v.strip.getChip (2));
+        list ("Type", *w.strip().shape, id (2, "type"), (int) Notch);
+        list ("Source", v.sourceButton, pid::source, 2);
+        w.set (2, "type", (float) Notch);
+        w.tick();
+        check1 ("Notch: the gains, which it does not use, are off", ! w.strip().streams->isEnabled());
+        w.set (2, "type", (float) Peak);
+        w.tick();
+        check1 ("  Peak: they are back", w.strip().streams->isEnabled());
+        press (w, v.master.soloT);
+        check ("Solo (Transient)", w.get (pid::solo), 1.0f, 0.0f);
+        press (w, v.master.soloN);
+        check ("Solo (Tonal)", w.get (pid::solo), 2.0f, 0.0f);
+        press (w, v.master.soloN);
+        check ("  off", w.get (pid::solo), 0.0f, 0.0f);
+        press (w, v.bypassButton);
+        check1 ("Bypass", w.get (pid::bypass) > 0.5f && v.bypassButton.getToggleState());
+        w.set (pid::bypass, 0.0f);
+        wait (30);
+        check1 ("  switched off by automation: the button follows", ! v.bypassButton.getToggleState());
+        press (w, v.nextButton);
+        press (w, v.nextButton);
+        const int preset = w.proc.presets.getCurrentIndex();
+        check1 ("the next preset twice: its first band that is on is chosen (\"" + v.presetBox.getText() + "\", band " + bandLabel (plot.getChosen()) + ")",
+                preset == 2 && w.get (plot.getChosen(), "on") > 0.5f && v.strip.getBand() == plot.getChosen());
+        press (w, v.prevButton);
+        check ("  the one before", (float) w.proc.presets.getCurrentIndex(), 1.0f, 0.0f);
+        press (w, v.undoButton);
+        check1 ("  Undo and Redo", v.redoButton.isEnabled());
+        press (w, v.redoButton);
+
+        // the range of the graph follows what is in it
+        showcase (w);
+        w.set (pid::source, 0.0f);
+        const int zoom = w.proc.uiZoom;
+        check ("the graph's range with gains up to 6 dB", plot.rangeDb(), 12.0f, 0.0f);
+        w.set (1, "gT", 15.0f);
+        w.tick();
+        check ("  15 dB", plot.rangeDb(), 18.0f, 0.0f);
+        w.set (1, "gT", 24.0f);
+        w.tick();
+        check ("  24 dB", plot.rangeDb(), 30.0f, 0.0f);
+        w.set (1, "gT", 3.0f);
+        w.tick();
+        check1 ("  3 dB: back, and the Full view's Zoom was not touched", plot.rangeDb() == 12.0f && w.proc.uiZoom == zoom);
+    }
+
+    //------------------------------------------------------------------------------------------------ 4) what "Full (n)" counts
+    void hiddenCount()
+    {
+        say ("the Simple view: what the switch says about the Full one");
+        Window w;
+        theme().setSimple (true);
+        auto& v = w.view();
+        using Set = std::vector<std::pair<String, float>>;
+        auto id = [] (int b, const char* what) { return pid::band (b, what); };
+        auto hint = [&] { return v.hintFor (&v.viewSwitch.full); };
+        auto base = [&] { w.proc.presets.load (0); w.set (4, "on", 1.0f); w.set (4, "gT", 3.0f); w.tick(); };
+        struct Case { const char* name; Set set; String text; };
+        const Case counted[] = {
+            { "a band's dynamics", { { id (4, "dyn"), (float) TriBoth }, { id (4, "rT"), -6.0f }, { id (4, "rN"), -6.0f } }, "Band 4: Dynamics Both, Range -6.0 dB" },
+            { "dynamics of one stream", { { id (4, "dyn"), (float) TriTonal }, { id (4, "rN"), 4.0f } }, "Band 4: Dynamics Tonal, Range 4.0 dB" },
+            { "a band's Pan", { { id (4, "pT"), -50.0f } }, "Band 4: Pan T L50 / Tn C" },
+            { "a band for one channel", { { id (4, "pmode"), (float) AssignSide } }, "Band 4: " + String (kPanModeNames[AssignSide]) },
+            { "the slope of a numbered band", { { id (4, "slope"), 3.0f } }, "Band 4: Slope 36 dB/oct" },
+            { "Notch Source", { { id (4, "type"), (float) Notch }, { id (4, "nsrc"), 2.0f } }, "Band 4: Notch Source" },
+            { "Global Dynamics", { { pid::gdOn, (float) TriBoth }, { pid::gd ("r", kT), -4.0f }, { pid::gd ("r", kN), -4.0f } }, "Global Dynamics Both, Range -4.0 dB" },
+            { "Pan of the whole", { { pid::mpT, -20.0f } }, "Pan T L20 / Tn C" },
+            { "Scale", { { pid::sclT, 80.0f }, { pid::sclN, 80.0f } }, "Scale 80" },
+            { "Phase", { { pid::phase, 1.0f } }, "Phase Invert" },
+            { "Delta", { { pid::delta, 1.0f } }, "Listen Delta" },
+            { "EQ Bypass", { { pid::eqbyp, 1.0f } }, "EQ Bypass" },
+            { "Transient Separation", { { pid::sep, 70.0f } }, "Transient Separation 70" },
+            { "Transient Decay", { { pid::decay, 30.0f } }, "Transient Decay 30" },
+            { "Smoothing", { { pid::smooth, 5.0f } }, "Smoothing 5" },
+            { "Source Lock", { { pid::srclock, 1.0f } }, "Source Lock" },
+            { "the analyzer off", { { pid::anOn, 0.0f } }, "Analyzer Off" },
+            { "the analyzer's settings", { { pid::anSrc, 0.0f }, { pid::anFreeze, 1.0f } }, "Analyzer: Source" } };
+        String wrong, stays;
+        int right = 0;
+        for (auto& c : counted)
+        {
+            base();
+            const bool none = v.viewSwitch.full.text == "Full";
+            std::vector<float> was;
+            for (auto& s : c.set) { was.push_back (w.get (s.first)); w.set (s.first, s.second); }
+            w.tick();
+            const bool one = v.viewSwitch.full.text == "Full (1)" && hint().contains (ko (u8"설정 1개: ") + c.text);
+            if (none && one) ++right;
+            else wrong << "\n    " << c.name << ": \"" << v.viewSwitch.full.text << "\", " << hint();
+            for (size_t i = 0; i < c.set.size(); ++i) w.set (c.set[i].first, was[i]);
+            w.tick();
+            if (v.viewSwitch.full.text != "Full" || hint().contains (ko (u8"바꾼 설정"))) stays << " " << c.name;
+        }
+        check ("settings of the Full view: counted, and named with their value" + wrong, (float) right, (float) numElementsInArray (counted), 0.0f);
+        check1 ("  back at the default: gone" + stays, stays.isEmpty());
+
+        const Case idle[] = {
+            { "dynamics with no range", { { id (4, "dyn"), (float) TriBoth } }, {} },
+            { "dynamics and Pan of a band that is off", { { id (3, "dyn"), (float) TriBoth }, { id (3, "rT"), -6.0f }, { id (3, "pT"), -50.0f } }, {} },
+            { "dynamics of a band without gain", { { id (4, "dyn"), (float) TriBoth }, { id (4, "rT"), -6.0f }, { id (4, "type"), (float) Bandpass } }, {} },
+            { "a notch source on a Peak", { { id (4, "nsrc"), 2.0f } }, {} },
+            { "global dynamics with no range", { { pid::gdOn, (float) TriBoth } }, {} },
+            { "Masking (changes no sound)", { { pid::maskOn, 1.0f } }, {} },
+            { "what the Simple view shows itself", { { id (4, "gN"), -5.0f }, { id (4, "qT"), 3.0f }, { id (4, "type"), 3.0f }, { pid::outT, 3.0f }, { pid::source, 2.0f }, { pid::solo, 1.0f },
+                                                     { pid::bypass, 1.0f }, { id (0, "on"), 1.0f }, { id (0, "slope"), 3.0f }, { id (0, "freq2"), 80.0f } }, {} } };
+        String counted0;
+        for (auto& c : idle)
+        {
+            base();
+            std::vector<float> was;
+            for (auto& s : c.set) { was.push_back (w.get (s.first)); w.set (s.first, s.second); }
+            w.tick();
+            if (v.viewSwitch.full.text != "Full") counted0 << "\n    " << c.name << ": " << hint();
+            for (size_t i = 0; i < c.set.size(); ++i) w.set (c.set[i].first, was[i]);
+        }
+        check1 ("not counted: what has no effect now, and what is in sight" + counted0, counted0.isEmpty());
+        w.proc.presets.load (0);
+        w.set (pid::sclT, 50.0f); w.set (pid::eqbyp, 1.0f);
+        w.tick();
+        check1 ("  Scale and EQ Bypass with no band on", v.viewSwitch.full.text == "Full");
+        w.set (pid::sclT, 100.0f); w.set (pid::eqbyp, 0.0f);
+
+        // on one channel there is nothing to pan
+        {
+            Window mono (1);
+            mono.set (4, "on", 1.0f); mono.set (4, "pT", -50.0f); mono.set (pid::mpT, -20.0f);
+            mono.tick();
+            check1 ("  Pan on a mono track", mono.view().viewSwitch.full.text == "Full");
+        }
+
+        // many at once: the number is all of them, the list what fits, and it says how many more there are
+        w.ed().setSize (FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH);
+        base();
+        for (int b = 1; b <= 6; ++b) { w.set (b, "on", 1.0f); w.set (b, "gT", 2.0f); w.set (b, "pT", -50.0f); w.set (b, "slope", 3.0f); }
+        w.set (pid::phase, 1.0f); w.set (pid::sclT, 80.0f); w.set (pid::sep, 70.0f); w.set (pid::delta, 1.0f);
+        w.tick();
+        check1 ("ten at once: \"" + v.viewSwitch.full.text + "\"", v.viewSwitch.full.text == "Full (10)");
+        check1 ("  the list fits the hint bar of the smallest window and ends in how many more: " + hint(),
+                textWidth (v.hintLabel.getFont(), hint()) <= (float) v.hintLabel.getWidth() && hint().contains (ko (u8"외 ")) && hint().endsWith (ko (u8"개")));
+        const int fewer = hint().fromLastOccurrenceOf (ko (u8"외 "), false, false).getIntValue();
+        w.ed().setSize (1900, 1000);
+        w.tick();
+        check1 ("  more of it in a larger window", hint().fromLastOccurrenceOf (ko (u8"외 "), false, false).getIntValue() < fewer);
+        w.ed().setSize (1240, 780);
+        press (w, v.viewSwitch.full);
+        check1 ("in the Full view, which shows it all: no number", v.viewSwitch.full.text == "Full");
+        press (w, v.viewSwitch.simple);
+        check1 ("  back in Simple: there it is", v.viewSwitch.full.text == "Full (10)");
+
+        // something else than the normal output is heard: a lit mark, one click ends it
+        base();
+        w.set (pid::phase, 0.0f); w.set (pid::sclT, 100.0f); w.set (pid::sep, 50.0f); w.set (pid::delta, 0.0f);
+        w.tick();
+        check1 ("normal output: no mark, the name is there", ! v.listenMark.isVisible() && probe::shoot (w.ed()).find ("FUTABA") != nullptr);
+        struct Mode { const char* text; std::function<void()> on; std::function<bool()> isOn; };
+        const Mode modes[] = {
+            { "LISTEN: DELTA", [&] { w.set (pid::delta, 1.0f); }, [&] { return w.get (pid::delta) > 0.5f; } },
+            { "LISTEN: TRANSIENT", [&] { w.set (pid::solo, 1.0f); }, [&] { return w.get (pid::solo) > 0.5f; } },
+            { "LISTEN: TONAL", [&] { w.set (pid::solo, 2.0f); }, [&] { return w.get (pid::solo) > 0.5f; } },
+            { "LISTEN: BAND 4", [&] { w.proc.soloBand.store (4); }, [&] { return w.proc.soloBand.load() >= 0; } },
+            { "EQ BYPASS", [&] { w.set (pid::eqbyp, 1.0f); }, [&] { return w.get (pid::eqbyp) > 0.5f; } },
+            { "TRACKING BYPASS", [&] { w.proc.setTrackingBypass (true); }, [&] { return Registry::get().isTrackingBypassed(); } } };
+        String notShown;
+        for (auto& m : modes)
+        {
+            m.on();
+            wait (20);
+            w.tick();
+            const auto s = probe::shoot (w.ed());
+            const bool shown = v.listenMark.isVisible() && s.has (m.text) && s.has (ko (u8"누르면 끕니다")) && m.isOn();
+            press (w, v.listenMark);
+            wait (20);
+            w.tick();
+            if (! shown || m.isOn() || v.listenMark.isVisible()) notShown << " " << m.text;
+        }
+        check1 ("Delta, Solo, band solo, EQ Bypass, Tracking Bypass: each lights a mark, a click on it ends it" + notShown, notShown.isEmpty());
+        for (auto& m : modes) m.on();
+        wait (20);
+        w.tick();
+        const auto all = v.listenMark.getShownText();
+        press (w, v.listenMark);
+        wait (20);
+        w.tick();
+        check1 ("  all of them at once: \"" + all + "\", one click ends them all", all == "TRACKING +4" && listeningModes (w.proc).isEmpty() && ! v.listenMark.isVisible());
+    }
+
+    //------------------------------------------------------------------------------------------------ 5) the numbers
+    static bool isKorean (const String& s)
+    {
+        for (auto p = s.getCharPointer(); ! p.isEmpty();) { const auto c = p.getAndAdvance(); if ((c >= 0xac00 && c <= 0xd7a3) || (c >= 0x3131 && c <= 0x318e)) return true; }
+        return false;
+    }
+
+    /** Every text of the window: large enough for what it is, and clear enough against what is behind it. */
+    void measure (Window& w, const String& name)
+    {
+        auto& v = w.view();
+        const bool simple = v.strip.isVisible();
+        auto s = probe::shoot (w.ed());
+        if (v.gdPanel.isVisible())                    // floats over the others: what it lies on is not to be read now
+        {
+            const auto panel = v.gdPanel.getBounds().toFloat();
+            s.texts.erase (std::remove_if (s.texts.begin(), s.texts.end(), [&] (const probe::Text& t) { return panel.intersects (t.box) && ! panel.contains (t.box); }), s.texts.end());
+        }
+        float smallest = 99.0f, smallestValue = 99.0f, smallestName = 99.0f;
+        double lowest = 99.0, lowestGrey = 99.0;
+        int greyed = 0;
+        StringArray bad;
+        for (auto& t : s.texts)
+        {
+            const auto place = t.box.getCentre().toInt();
+            auto* c = v.getComponentAt (place);
+            auto* f = dynamic_cast<ValueField*> (c);
+            auto* list = dynamic_cast<ChoiceButton*> (c);
+            const bool grey = c != nullptr && (! c->isEnabled() || (f != nullptr && f->isDimmed()) || (list != nullptr && list->isDimmed()));
+            const bool elsewhere = v.plot.getBounds().contains (place) || v.presetBox.getBounds().contains (place) || v.versionLabel.getBounds().contains (place)
+                                || t.text.containsOnly ("+-.0123456789<>");
+            float height = simple ? 14.0f : v.plot.getBounds().contains (place) ? 13.0f : 14.0f;
+            bool bold = false;
+            if (v.hintLabel.getBounds().contains (place))  height = 15.0f;
+            else if (f != nullptr || list != nullptr)      { height = simple ? 20.0f : 14.0f; bold = simple; smallestValue = jmin (smallestValue, t.height); }
+            else if (simple && ! elsewhere)
+            {
+                const bool caption = isKorean (t.text) || v.listenMark.getBounds().contains (place);
+                height = caption ? (v.listenMark.getBounds().contains (place) ? 14.0f : 15.0f) : 18.0f;
+                bold = ! caption;
+                if (! caption) smallestName = jmin (smallestName, t.height);
+            }
+            smallest = jmin (smallest, t.height);
+            (grey ? lowestGrey : lowest) = jmin (grey ? lowestGrey : lowest, t.contrast);
+            greyed += grey ? 1 : 0;
+            if (t.height < height - 0.01f || (bold && ! t.bold)) bad.add ("small: " + probe::describe (t));
+            if (t.contrast < (grey ? 3.0 : 4.5))                 bad.add ("faint: " + probe::describe (t));
+        }
+        const auto over = probe::collisions (s);
+        say ("    " + name + ": " + String ((int) s.texts.size()) + " texts, smallest " + String (smallest, 1) + " px (values " + String (smallestValue, 1)
+             + (simple ? ", names " + String (smallestName, 1) : String()) + "), lowest contrast " + String (lowest, 2) + ":1, of the " + String (greyed)
+             + " greyed ones " + String (lowestGrey, 2) + ":1");
+        for (auto& b : bad) say ("      " + b);
+        for (auto& b : over) say ("      " + b);
+        check (name + ": texts too small or too faint", (float) bad.size(), 0.0f, 0.0f);
+        check ("  over each other, cut off or painted over", (float) over.size(), 0.0f, 0.0f);
+    }
+
+    /** What says something without letters: curves, handles, meters, the lit and the chosen, 3:1 against what is around it. */
+    void shapes (Window& w, const String& name)
+    {
+        auto& v = w.view();
+        auto& plot = v.plot;
+        const auto img = w.ed().createComponentSnapshot (w.ed().getLocalBounds(), true, 2.0f, SoftwareImageType());
+        auto colour = [&] (Component& c, Point<float> p) { const auto q = w.ed().getLocalPoint (&c, p) * 2.0f; return img.getPixelAt (roundToInt (q.x), roundToInt (q.y)).withAlpha (1.0f); };
+        String text;
+        double lowest = 99.0;
+        auto note = [&] (const String& what, double ratio) { text << (text.isEmpty() ? "" : ", ") << what << " " << String (ratio, 1); lowest = jmin (lowest, ratio); };
+        for (int s = 0; s < 2; ++s)
+        {
+            double worst = 99.0;
+            for (float hz : { 60.0f, 150.0f, 500.0f, 5000.0f, 15000.0f })
+            {
+                const Point<float> on (plot.xForFreq (hz), plot.yForGain (plot.testCurveDb (s, hz)));
+                if (std::abs (on.y - plot.yForGain (plot.testCurveDb (1 - s, hz))) < 14.0f || ! plot.getGraphArea().reduced (0.0f, 14.0f).contains (on))
+                    continue;                          // (drawn as one there, or outside)
+                // against what is there next to it: the ground, the fill of the analyzer (the middle one: not a thin line)
+                std::vector<double> around;
+                for (float dx = -8.0f; dx <= 8.0f; dx += 1.0f)
+                    for (float away : { -13.0f, -11.0f, -9.0f, 9.0f, 11.0f, 13.0f })
+                        around.push_back (probe::contrast (colour (plot, on), colour (plot, on.translated (dx, away))));
+                std::sort (around.begin(), around.end());
+                worst = jmin (worst, around[around.size() / 2]);
+            }
+            note (s == kT ? "Transient curve" : "Tonal curve", worst);
+            const auto lamp = v.master.getClipArea (s).toFloat(), meter = v.master.getMeterArea().toFloat();
+            const auto bar = colour (v.master, { lamp.getX() + 4.0f, meter.getBottom() - 8.0f });
+            note ("peak bar", probe::contrast (bar, colour (v.master, { lamp.getX() + 4.0f, meter.getY() + 5.0f })));
+            note ("RMS in it", probe::contrast (colour (v.master, { lamp.getCentreX(), meter.getBottom() - 8.0f }), bar));
+        }
+        check1 (name + ": curves and meters at least 3:1 (" + text + ")", lowest >= 3.0);
+    }
+
+    void numbers()
+    {
+        say ("the numbers, at 100 %:");
+        Window w;
+        for (const bool simple : { true, false })
+            for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
+            {
+                const String name = String (simple ? "Simple, " : "Full, ") + (id == ThemeId::Dark ? "Dark" : "Sakura");
+                theme().setSimple (simple);
+                theme().setTheme (id);
+                w.proc.presets.load (0);
+                for (auto* reset : { &pid::bypass, &pid::solo, &pid::delta, &pid::phase, &pid::eqbyp, &pid::outT, &pid::outN, &pid::mpT, &pid::mpN }) w.set (*reset, 0.0f);
+                w.set (pid::sclT, 100.0f); w.set (pid::sclN, 100.0f);
+                w.play (signal, 0.7, 0.5f);
+                measure (w, name + ", as it opens");
+                showcase (w);
+                w.play (signal, 0.7, 0.5f);
+                measure (w, name + ", in use");
+                shapes (w, name);
+                if (! simple)
+                {
+                    w.proc.uiGdOpen = true;
+                    w.view().bands.getColumn (3).popoutButton.onClick();
+                }
+                crowded (w, 3);
+                w.play (signal, 0.5, 6.0f);
+                measure (w, name + ", everything lit" + (simple ? "" : ", panels open"));
+                if (! simple)
+                {
+                    w.view().bands.collapseDynamics();
+                    press (w, w.view().bands.panButton);
+                    w.set (pid::maskOn, 1.0f);
+                    w.play (signal, 0.3);
+                    measure (w, name + ", Pan and Masking");
+                    w.set (pid::maskOn, 0.0f);
+                    press (w, w.view().bands.eqButton);
+                    w.proc.uiGdOpen = false;
+                }
+                w.view().master.mouseDown (at (w.view().master, w.view().master.getClipArea (kT).getCentre().toFloat(), {}, 1, false));
+
+                // the lists that open
+                struct Opener { const char* name; std::function<void()> open; };
+                const Opener openers[] = { { "Settings", [&] { w.view().gearButton.onClick(); } }, { "Source", [&] { w.view().sourceButton.clicked(); } },
+                                           { "Presets", [&] { w.view().presetBox.showPopup(); } } };
+                StringArray bad;
+                int texts = 0;
+                for (auto& o : openers)
+                {
+                    o.open();
+                    if (auto* m = openMenu())
+                    {
+                        const auto s = probe::shoot (*m);
+                        for (auto& t : s.texts)
+                        {
+                            ++texts;
+                            if (t.height < 13.99f || t.contrast < 4.5) bad.add (o.name + (" " + probe::describe (t)));
+                        }
+                        for (auto& b : probe::collisions (s)) bad.add (o.name + (" " + b));
+                    }
+                    else bad.add (String (o.name) + " did not open");
+                    PopupMenu::dismissAllActiveMenus();
+                    wait (20);
+                }
+                for (auto& b : bad) say ("      " + b);
+                check (name + ": its lists, texts too small, too faint or cut off (of " + String (texts) + ")", (float) bad.size(), 0.0f, 0.0f);
+            }
+        theme().setTheme (ThemeId::Sakura);
+    }
+
+    //------------------------------------------------------------------------------------------------ 5b) every size
+    void everySize()
+    {
+        say ("nothing over each other or cut off:");
+        Window w;
+        const Point<int> sizes[] = { { FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH }, { 1240, 780 }, { FxAudioProcessorEditor::kMaxW, FxAudioProcessorEditor::kMaxH } };
+        for (const bool simple : { true, false })
+        {
+            theme().setSimple (simple);
+            StringArray bad;
+            int looked = 0;
+            for (const float scale : { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f })
+                for (const auto size : sizes)
+                {
+                    if (size.x > 1240 && scale != 1.0f)
+                        continue;
+                    theme().setScale (scale);
+                    w.ed().setSize (roundToInt ((float) size.x * scale), roundToInt ((float) size.y * scale));
+                    crowded (w, 3);
+                    for (auto& b : probe::collisions (probe::shoot (w.ed(), 1.0f, scale)))
+                        bad.add (String (size.x) + "x" + String (size.y) + " at " + String (roundToInt (scale * 100.0f)) + " %: " + b);
+                    ++looked;
+                }
+            theme().setScale (1.0f);
+            w.ed().setSize (sizes[0].x, sizes[0].y);
+            if (simple)
+                for (int b = 0; b < kNumBands; ++b)
+                {
+                    crowded (w, b);
+                    for (auto& x : probe::collisions (probe::shoot (w.ed()))) bad.add ("band " + bandLabel (b) + ": " + x);
+                    ++looked;
+                }
+            for (int i = 0; i < w.proc.presets.getNumFactory(); ++i)
+            {
+                w.proc.presets.load (i);
+                w.tick();
+                for (auto& x : probe::collisions (probe::shoot (w.ed()))) bad.add (w.proc.presets.getCurrentName() + ": " + x);
+                ++looked;
+            }
+            for (auto& b : bad) say ("      " + b);
+            check (String (simple ? "Simple" : "Full") + ": in " + String (looked) + " windows (all UI scales, the smallest, usual and largest size, every preset)", (float) bad.size(), 0.0f, 0.0f);
+        }
+
+        // the hint bar has room for every hint, in the view where it is shown
+        for (const bool simple : { true, false })
+        {
+            theme().setSimple (simple);
+            w.ed().setSize (sizes[0].x, sizes[0].y);
+            showcase (w);
+            auto& v = w.view();
+            const auto font = v.hintLabel.getFont();
+            const float room = (float) v.hintLabel.getWidth();
+            int tooLong = 0, seen = 0;
+            float widest = 0.0f;
+            auto look = [&] (const String& t)
+            {
+                ++seen;
+                const float width = jmax (textWidth (font, keyNames (t, true)), textWidth (font, t));
+                widest = jmax (widest, width);
+                if (width > room) { ++tooLong; say ("    too long (" + String (width, 0) + " of " + String (room, 0) + " px): " + t); }
+            };
+            std::function<void (Component&, bool)> walk = [&] (Component& c, bool all)
+            {
+                if (c.getProperties().contains ("hint")) look (c.getProperties()["hint"].toString());
+                for (auto* k : c.getChildren()) if (all || k->isVisible()) walk (*k, all || k == &v.strip);
+            };
+            walk (v, ! simple);
+            auto& plot = v.plot;
+            w.set (4, "dyn", (float) TriBoth); w.set (4, "rT", -6.0f); w.set (4, "rN", -6.0f);
+            w.tick();
+            for (const auto& p : { plot.handlePos (4, kT), plot.tabPos (4, kT), plot.tabPos (4, kN), plot.rangeHandlePos (4, kT), plot.handlePos (2, kT), plot.handlePos (2, kN),
+                                   Point<float> (plot.xForFreq (9000.0f), plot.yForGain (2.0f)), Point<float> (plot.xForFreq (700.0f), plot.yForGain (9.0f)) })
+            {
+                plot.mouseMove (at (plot, p, p, 0, false, 0));
+                look (plot.getHint());
+            }
+            plot.mouseExit (at (plot, {}, {}, 0, false, 0));
+            look (v.hintFor (nullptr));
+            check (String (simple ? "Simple" : "Full") + ": hints wider than the bar of the smallest window (of " + String (seen) + ", the widest " + String (widest, 0) + " of "
+                       + String (room, 0) + " px)", (float) tooLong, 0.0f, 0.0f);
+        }
+    }
+
+    //------------------------------------------------------------------------------------------------ 6) at rest
+    void atRest()
+    {
+        Window w;
+        for (const bool simple : { true, false })
+        {
+            theme().setSimple (simple);
+            showcase (w);
+            w.play (signal, 0.3);
+            wait (300);
+            for (int i = 0; i < 5; ++i) w.tick();
+            auto* log = new probe::RepaintLog (w.view());
+            w.view().setCachedComponentImage (log);
+            log->areas.clear();                       // (it begins with everything)
+            for (int i = 0; i < 20; ++i) { wait (12); w.view().runTimerNow(); }
+            // the graph and the meters have always been drawn anew 30 times a second; nothing else may join them
+            const auto graph = w.plot().getBounds(), meters = w.view().master.getBounds();
+            int others = 0, meterRows = 0;
+            Rectangle<int> what;
+            for (auto& a : log->areas)
+                if (! graph.contains (a))
+                {
+                    if (meters.contains (a) && a.getHeight() < meters.getHeight() - 60) meterRows = jmax (meterRows, a.getHeight());
+                    else { ++others; what = what.getUnion (a); }
+                }
+            w.view().setCachedComponentImage (nullptr);
+            check (String (simple ? "Simple" : "Full") + " at rest: redraws besides the graph and the meters" + (others > 0 ? " (" + what.toString() + ")" : String()), (float) others, 0.0f, 0.0f);
+            const double t0 = Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < 10; ++i) probe::shoot (w.plot());
+            say ("    (drawing the graph " + String ((Time::getMillisecondCounterHiRes() - t0) / 20.0, 1) + " ms)");
+        }
+        theme().setSimple (true);
+    }
+
+    //------------------------------------------------------------------------------------------------ 7) pictures
+    void pictures()
+    {
+        Window w;
+        for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
+        {
+            const String name = id == ThemeId::Dark ? "dark" : "sakura";
+            theme().setTheme (id);
+            {
+                Window fresh;                          // what somebody sees who has just put it on a track
+                fresh.play (signal, 2.0, 0.5f);
+                savePng (fresh.ed(), File (prefix + "_simple_first_" + name + ".png"));
+            }
+            for (const bool simple : { true, false })
+            {
+                theme().setSimple (simple);
+                showcase (w);
+                w.play (signal, 3.0, 0.5f);
+                for (const float scale : { 1.0f, 2.0f })
+                    savePng (w.ed(), File (prefix + (simple ? "_simple_" : "_full_") + name + (scale > 1.0f ? "_200" : "") + ".png"), scale);
+            }
+            // the Simple view while something is set, and heard, that only the Full one shows
+            theme().setSimple (true);
+            w.set (4, "dyn", (float) TriBoth); w.set (4, "rT", -6.0f); w.set (4, "rN", -6.0f);
+            w.set (pid::sclT, 80.0f); w.set (pid::sclN, 80.0f); w.set (pid::delta, 1.0f);
+            w.play (signal, 1.0, 0.5f);
+            w.view().hintLabel.setText (w.view().hintFor (&w.view().viewSwitch.full));
+            savePng (w.ed(), File (prefix + "_simple_hidden_" + name + ".png"));
+            w.set (pid::delta, 0.0f); w.set (pid::sclT, 100.0f); w.set (pid::sclN, 100.0f);
+            const auto size = w.ed().getBounds();
+            w.ed().setSize (FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH);
+            for (const bool simple : { true, false })
+            {
+                theme().setSimple (simple);
+                w.play (signal, 1.0, 0.5f);
+                savePng (w.ed(), File (prefix + (simple ? "_simple_smallest_" : "_full_smallest_") + name + ".png"));
+            }
+            w.ed().setSize (size.getWidth(), size.getHeight());
+        }
+        theme().setTheme (ThemeId::Sakura);
+        theme().setSimple (true);
+    }
+
+    int run()
+    {
+        theSwitch();
+        inHand();
+        simpleControls();
+        hiddenCount();
+        numbers();
+        everySize();
+        atRest();
+        pictures();
+        return fails;
+    }
 };
 
 int main (int mainArgc, char* mainArgv[])
@@ -1118,6 +2070,7 @@ int main (int mainArgc, char* mainArgv[])
     auto showcase = [&]
     {
         procA->presets.load (0);
+        plot.mouseExit (mk (plot, {}, {}, 0, false, ModifierKeys()));
         setP (pid::source, 1.0f);
         setP (bp (0, "on"), 1.0f); setP (bp (0, "freq"), 35.0f); setP (bp (0, "freq2"), 35.0f); setP (bp (0, "slope"), 2.0f);
         setP (bp (1, "on"), 1.0f); setP (bp (1, "freq"), 75.0f); setP (bp (1, "gT"), 6.0f); setP (bp (1, "gN"), 0.0f);
@@ -1128,10 +2081,18 @@ int main (int mainArgc, char* mainArgv[])
         setP (pid::anSrc, 1.0f); setP (pid::anRoute, 1.0f);
         procA->uiZoom = 1;
     };
+    // (at a level that does not go over, and with the clip lamps of the tests before put out)
+    auto calm = [&] (double seconds)
+    {
+        for (int s = 0; s < 2; ++s) clickOn (view.master, view.master.getClipArea (s).getCentre().toFloat());
+        runAudio (0.3, procB.get(), 0.5f);
+        for (int s = 0; s < 2; ++s) clickOn (view.master, view.master.getClipArea (s).getCentre().toFloat());
+        runAudio (seconds, procB.get(), 0.5f);
+        settle();
+    };
     showcase();
-    runAudio (3.0, procB.get());
-    settle();
-    savePng (*ed, File (prefix + "_dark.png"));
+    calm (3.0);
+    savePng (*ed, File (prefix + "_dark.png"), 2.0f);
     check ("curve: HP at 35 Hz, 24 dB/oct reads -19.4 dB at 20 Hz (Tonal)", plot.testCurveDb (kN, 20.0f), -19.4f, 0.6f);
 
     // masking pictures: this track (drums + bass, with a cut in the low mids) against the pad, three analysis types
@@ -1146,7 +2107,7 @@ int main (int mainArgc, char* mainArgv[])
             setP (pid::maskType, (float) t);
             runAudio (t == 0 ? 5.0 : 1.5, procB.get(), 2.0f);
             settle();
-            savePng (*ed, File (prefix + "_masking_" + theme + "_" + names[t] + ".png"));
+            savePng (*ed, File (prefix + "_masking_" + theme + "_" + names[t] + ".png"), 2.0f);
         }
         setP (pid::maskOn, 0.0f);
         showcase();
@@ -1158,15 +2119,13 @@ int main (int mainArgc, char* mainArgv[])
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         check1 ("Sakura again: redrawn and saved", sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Sakura).bar) && ThemeManager::loadSaved() == ThemeId::Sakura);
     }
-    runAudio (2.0, procB.get());
-    settle();
-    savePng (*ed, File (prefix + "_sakura.png"));
+    calm (2.0);
+    savePng (*ed, File (prefix + "_sakura.png"), 2.0f);
 
     // the 1.1.0 listening aids in one picture: Delta on (its button lit), the Match reading under OUTPUT
     press (view.master.delta);
-    runAudio (4.0, procB.get());
-    settle();
-    savePng (*ed, File (prefix + "_delta.png"));
+    calm (4.0);
+    savePng (*ed, File (prefix + "_delta.png"), 2.0f);
     check1 ("picture with Delta on: the Match reading is shown", get (pid::delta) > 0.5f && view.master.testMatchValid());
     press (view.master.delta);
     check ("  Delta off again afterwards", get (pid::delta), 0.0f, 0.0f);
@@ -1443,8 +2402,8 @@ int main (int mainArgc, char* mainArgv[])
         // hint bar: Mac key names, and every hint fits the bar at the smallest window (nothing cut off)
         {
             check1 ("hints name Cmd / Option on a Mac", keyNames ("Ctrl+Alt+drag", true) == "Cmd+Option+drag" && keyNames ("Ctrl+Alt+drag", false) == "Ctrl+Alt+drag");
-            const float room = (float) (FxAudioProcessorEditor::kMinW - 20 - 230);
-            const auto font = uiFont (13.0f);
+            const float room = (float) (FxAudioProcessorEditor::kMinW - 30 - 230);
+            const auto font = view.hintLabel.getFont();
             int tooLong = 0, seen = 0;
             std::function<void (Component&)> walk = [&] (Component& c)
             {
@@ -2009,6 +2968,8 @@ int main (int mainArgc, char* mainArgv[])
                 on && ! Registry::get().isTrackingBypassed() && q->getLatencySamples() > 0
                     && q->apvts.getParameter (pid::trkbyp)->getValue() < 0.5f);
     }
+
+    fails += ViewTests { prefix, testRoot, sigA, stage }.run();
 
     check ("pictures that could not be written", (float) picturesNotWritten, 0.0f, 0.0f);
     check ("windows on the desktop at the end", (float) Desktop::getInstance().getNumComponents(), 0.0f, 0.0f);

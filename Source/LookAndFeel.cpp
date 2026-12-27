@@ -3,16 +3,23 @@
 namespace fx
 {
 
-juce::FontOptions centredOnCapitals (const juce::FontOptions& options)
+juce::Rectangle<float> capitalOf (const juce::FontOptions& options)
 {
-    const juce::Font f (options.withPointHeight (100.0f));
     juce::GlyphArrangement letter;
-    letter.addLineOfText (f, "H", 0.0f, 0.0f);
+    letter.addLineOfText (juce::Font (options.withPointHeight (100.0f)), "H", 0.0f, 0.0f);
     juce::Path outline;
     letter.createPath (outline);
-    const float capital = -outline.getBounds().getY() / 100.0f, line = (f.getAscentInPoints() + f.getDescentInPoints()) / 100.0f;
-    return options.withAscentOverride (0.5f * (line + capital)).withDescentOverride (0.5f * (line - capital));
+    return outline.getBounds() / 100.0f;
 }
+
+juce::FontOptions centredOnCapitals (const juce::FontOptions& options, juce::Rectangle<float> capital)
+{
+    // (the middle of the letter as it is drawn, not half its height: the capitals of Apple SD Gothic Neo stand above the baseline)
+    const juce::Font f (options.withPointHeight (100.0f));
+    const float middle = -capital.getCentreY(), line = (f.getAscentInPoints() + f.getDescentInPoints()) / 100.0f;
+    return options.withAscentOverride (0.5f * line + middle).withDescentOverride (0.5f * line - middle);
+}
+juce::FontOptions centredOnCapitals (const juce::FontOptions& options) { return centredOnCapitals (options, capitalOf (options)); }
 
 juce::Font uiFont (float em, bool bold)
 {

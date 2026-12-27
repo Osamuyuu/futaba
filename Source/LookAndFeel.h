@@ -23,6 +23,9 @@ juce::Font uiFont (float em, bool bold = false);
 /** The same font with the middle of its capital letters and digits in the middle of the line (JUCE centres a line by the
     font's ascent and descent, and not every font has its letters halfway between them). The size of the letters stays. */
 juce::FontOptions centredOnCapitals (const juce::FontOptions&);
+juce::FontOptions centredOnCapitals (const juce::FontOptions&, juce::Rectangle<float> capital);
+/** Where an H is drawn, in em: the baseline is 0, above it is negative. */
+juce::Rectangle<float> capitalOf (const juce::FontOptions&);
 
 /** Names, values, buttons and lists, where nothing else is said. */
 constexpr float kTextEm = 14.0f;

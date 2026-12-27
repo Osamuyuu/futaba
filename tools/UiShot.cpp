@@ -1777,13 +1777,14 @@ struct ViewTests
     {
         for (const bool bold : { false, true })
         {
-            auto middle = [] (const Font& font)        // of a capital letter, off the middle of its line, in font sizes
+            auto middle = [] (const Font& font, float lift = 0.0f)        // of a capital letter, off the middle of its line, in font sizes
             {
                 Image im (Image::ARGB, 200, 200, true, SoftwareImageType());
                 {
                     Graphics g (im);
                     g.setColour (Colours::white);
                     g.setFont (font);
+                    g.addTransform (AffineTransform::translation (0.0f, -lift * font.getHeightInPoints()));
                     drawLine (g, "H", juce::Rectangle<float> (0.0f, 0.0f, 200.0f, 200.0f), Justification::centred);
                 }
                 const Image::BitmapData px (im, Image::BitmapData::readOnly);
@@ -1794,10 +1795,15 @@ struct ViewTests
                 return (0.5f * (float) (top + bottom) - 100.0f) / font.getHeightInPoints();
             };
             const Font used (uiFont (100.0f, bold));
-            const Font centred (centredOnCapitals (FontOptions (uiTypefaceName(), 100.0f, bold ? Font::bold : Font::plain)).withPointHeight (100.0f));
+            const FontOptions plainOnes (uiTypefaceName(), 100.0f, bold ? Font::bold : Font::plain);
+            const Font centred (centredOnCapitals (plainOnes).withPointHeight (100.0f));
             check (String (bold ? "bold" : "plain") + ": uiFont (100) has 100 em px", used.getHeightInPoints(), 100.0f, 0.01f);
             check ("  centred on its capital letters: their middle off the middle of the line (as it comes: " + String (middle (used), 3) + ")", middle (centred), 0.0f, 0.012f);
             check ("  and as large as before", centred.getHeightInPoints(), 100.0f, 0.01f);
+            // the same letters drawn higher over their baseline, as Apple SD Gothic Neo has them (0.04 em), and lower
+            for (const float lift : { 0.04f, -0.04f })
+                check ("  the same with capitals that stand " + String (lift, 2) + " em over the baseline",
+                       middle (Font (centredOnCapitals (plainOnes, capitalOf (plainOnes).translated (0.0f, -lift)).withPointHeight (100.0f)), lift), 0.0f, 0.012f);
            #if JUCE_MAC
             check ("  the window's font", middle (used), 0.0f, 0.012f);
            #endif

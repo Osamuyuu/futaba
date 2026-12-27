@@ -34,7 +34,7 @@ HP와 LP를 고르면 Type 자리가 **Slope**(기울기)로 바뀌고, 초록·
 
 예: 킥이 물렁하면 60–80 Hz에서 초록만 올립니다. 붕붕거리면 같은 자리에서 파랑만 내립니다.
 
-어디든 마우스를 올리면 맨 아래 줄에 설명이 나옵니다. 오른쪽 위에 `Full (3)`처럼 숫자가 붙으면, 이 화면에 보이지 않는 설정 세 개가 소리나 화면을 바꾸고 있다는 뜻입니다. 그 위에 마우스를 올리면 무엇인지 나옵니다.
+어디든 마우스를 올리면 맨 아래 줄에 설명이 나옵니다. 그래프 위에 빨간 `LISTEN: DELTA` 같은 표시가 켜져 있으면 평소 출력이 아닌 소리를 듣고 있는 것입니다. 누르면 꺼집니다. 오른쪽 위에 `Full (3)`처럼 숫자가 붙으면, 이 화면에 보이지 않는 설정 세 개가 소리나 화면을 바꾸고 있다는 뜻입니다. 그 위에 마우스를 올리면 무엇인지 나옵니다.
 
 ## 다운로드 / Download
 
@@ -91,8 +91,8 @@ The two streams always add up to the input exactly, so with nothing dialled in t
 | Analyzer | All / Split / Transient / Tonal, pre / post, four resolutions, four decay rates, freeze |
 | Listening | *Delta*: only what the plug-in changes (output − input). *Match*: shows how much the plug-in changes the loudness (K-weighted, last 3 s) and takes it out of the Output gains with one click, so bypass comparisons are level-matched |
 | Bypass | Plug-in (latency-compensated), EQ only, Tracking Bypass (all instances in the session, latency 0) |
-| Presets | factory presets, user presets in `Documents/Futaba/Presets`, save to / load from / import a file, A/B (sound settings only, kept with the session), undo / redo |
-| Look | Simple view (the graph and one row of large controls for the chosen band) or Full view, Sakura (white & pink, the default) or Dark, UI scale 75–200 %, resizable; green = Transient, blue = Tonal, one colour where both agree; Korean hint bar |
+| Presets | factory presets, user presets in `Documents/Futaba/Presets`, save to / load from / import a file, A/B (sound settings only, kept with the session), undo / redo (Copy included) |
+| Look | Simple view (the graph and one row of large controls for the chosen band) or Full view, Sakura (white & pink, the default) or Dark, UI scale 75–200 %, resizable, never larger than the screen; green = Transient, blue = Tonal, one colour where both agree; Korean hint bar |
 
 ## How it works
 
@@ -138,16 +138,49 @@ universal build) and all three on Windows, and publishes a release only after bo
 
 ## Changes in 1.2.0
 
-- New: a *Simple* view, which is what opens first: the graph, one row of large controls for the chosen band, Solo and
+New:
+
+- A *Simple* view, which is what opens first: the graph, one row of large controls for the chosen band, Solo and
   Output, each with a few words on what it does. The switch `Simple | Full` is beside the settings button and is
   remembered per computer. Settings that only the Full view shows and that have an effect are counted on it, `Full (3)`,
-  and listed in the hint bar; Solo, Delta and the bypasses light a mark that ends them with one click.
-- Both views are easier to read: no text below 14 px, at least 4.5:1 against its background (values that are switched
-  off 3:1), thicker curves, clearer meters and clip lamps. The Full view keeps its arrangement.
-- The mouse wheel turns the value boxes too.
-- `tools/UiShot.cpp` measures every text of both views in both themes: size, contrast, nothing cut off or over
-  something else at any scale and window size.
-- The sound, the parameters, sessions and presets are those of 1.1.1.
+  and listed in the hint bar; Solo, Delta and the bypasses light a red mark over the graph that ends them with one click.
+- Larger letters in both views. At 100 % and in em px (what a text program calls "15 px"): names and values 14 or more in
+  the Full view (13 in the band table, which has two values side by side) and 18 and 20 in the Simple view, the hint bar
+  15, nothing below 12.5. Every text has at least 4.5:1 against its background (values that are switched off 3:1), the
+  curves are thicker, meters and clip lamps clearer. The Full view keeps its arrangement.
+- The mouse wheel turns the value boxes too; fine wheels and touchpads add up to the same steps.
+- *Copy* can be undone. A and B have an Undo history and a preset name each.
+- Hints for the names, the meters and the lamps as well. Nothing opens larger than the screen.
+
+Fixed:
+
+- Save after an A/B switch or an Undo could write over another preset; Import wrote over a preset of the same name
+  without asking (it is stored as "Name (2)" now); a damaged preset showed its name although nothing had been loaded (the
+  bar at the bottom says so now); the current preset could not be loaded again after changes; a preset saved in one window
+  was missing in the lists of the others.
+- Masking detection: two tracks of the same name could not be told apart as the reference, and the choice was lost or went
+  to the other one when the project was opened again.
+- A pasted minus sign (−6) was read as plus, `1/3` as 13, `1,200` as 1.2.
+- Curves left the graph with Scale above 100 %, with several bands on one frequency and with a steep low cut of high Q;
+  a handle beyond the range was cut off at the edge.
+- The peak numbers missed short peaks (they show the highest of the last 1.5 s now); the clip lamps stayed dark in Bypass
+  and at exactly 0 dBFS; meters and analyzer fell between bursts of audio more than 250 ms apart (large buffers).
+- A band's solo `[S]` was gone after another band had been heard with Ctrl+Alt; A/B and automation changed which curve
+  group was in front; *GAIN CHANGE* of a band that is off went on moving.
+- The right and the middle mouse button turned value boxes and pressed buttons.
+- `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a
+  prompt. From folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path, `( , ; =` in a
+  path without a blank, `@` in one with a blank) the scripts say so before the prompt, and what to do, instead of "in use".
+  A path that is too long to copy from is refused before the installed version is touched.
+
+What sounds different (everything else is bit for bit 1.1.1, measured on Windows):
+
+- Global Dynamics switched off, or its Range set to 0, while the audio runs lets go within about 0.2 s whatever the
+  Release is (it used to hold for the Release time, up to several seconds).
+- A mono track with a stereo side chain hears both of its channels (it used to hear the left one only).
+- No click when the Routing (Pre / Post) of the Global Dynamics changes while the audio runs.
+
+Sessions and presets saved with 1.1.1 and before open as they are.
 
 ## Changes in 1.1.1
 

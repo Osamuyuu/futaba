@@ -1280,17 +1280,27 @@ struct ViewTests
                 for (auto& t : s.texts) if (t.box.getBottom() < (float) w.view().master.getClipArea (kT).getBottom()) numbers << t.text.trim() << " ";
                 return numbers;
             };
-            const double t0 = Time::getMillisecondCounterHiRes();
-            auto run = [&] (double until) { while (Time::getMillisecondCounterHiRes() - t0 < until) { arrives (w, 0.01f, 0.01f); wait (25); w.view().runTimerNow(); } };
-            arrives (w, 0.5f, 0.5f); w.view().runTimerNow();
-            run (1000.0);
-            arrives (w, 0.25f, 0.25f); w.view().runTimerNow();
-            const auto first = shown();
-            run (1700.0);
-            const auto second = shown();
-            run (2900.0);
-            check1 ("the peak numbers: the highest of the last 1.5 s (-6 dB at 0 s, -12 dB at 1 s; at 1 s \"" + first + "\", at 1.7 s \"" + second + "\", at 2.9 s \"" + shown() + "\")",
-                    first.contains ("-6.0") && second.contains ("-12.0") && ! shown().contains ("-12.0") && shown().contains ("-40"));
+            String first, second, third;
+            bool heldUp = true;
+            for (int attempt = 0; attempt < 4 && heldUp; ++attempt)       // (again when the machine itself stood still in between: then it was not this)
+            {
+                const double t0 = Time::getMillisecondCounterHiRes();
+                auto since = [t0] { return Time::getMillisecondCounterHiRes() - t0; };
+                auto run = [&] (double until) { while (since() < until) { arrives (w, 0.01f, 0.01f); wait (25); w.view().runTimerNow(); } };
+                arrives (w, 0.5f, 0.5f); w.view().runTimerNow();
+                run (1000.0);
+                arrives (w, 0.25f, 0.25f); w.view().runTimerNow();
+                const double at1 = since();
+                first = shown();
+                run (at1 + 700.0);
+                const double at2 = since();
+                second = shown();
+                run (at1 + 1900.0);
+                third = shown();
+                heldUp = at1 > 1400.0 || at2 > at1 + 1400.0;
+            }
+            check1 ("the peak numbers: the highest of the last 1.5 s (-6 dB at 0 s, -12 dB at 1 s; at 1 s \"" + first + "\", at 1.7 s \"" + second + "\", at 2.9 s \"" + third + "\")",
+                    first.contains ("-6.0") && second.contains ("-12.0") && ! third.contains ("-12.0") && third.contains ("-40"));
         }
         {
             Window w;
@@ -1298,17 +1308,24 @@ struct ViewTests
             for (const double gap : { 380.0, 750.0 })
             {
                 float lowest = 0.0f;
-                bool live = true;
-                for (int burst = 0; burst < 5; ++burst)
+                bool live = true, heldUp = true;
+                for (int attempt = 0; attempt < 4 && heldUp; ++attempt)   // (again when the machine itself stood still: the gap was a longer one then)
                 {
-                    arrives (w, 0.5f, 0.5f);
-                    w.view().runTimerNow();
-                    const double t0 = Time::getMillisecondCounterHiRes();
-                    while (Time::getMillisecondCounterHiRes() - t0 < gap)
+                    lowest = 0.0f;
+                    live = true;
+                    heldUp = false;
+                    for (int burst = 0; burst < 5; ++burst)
                     {
-                        wait (30);
+                        arrives (w, 0.5f, 0.5f);
                         w.view().runTimerNow();
-                        if (burst >= 2) { lowest = jmin (lowest, w.view().master.testPeak (kT)); live = live && w.proc.displayLive; }
+                        const double t0 = Time::getMillisecondCounterHiRes();
+                        while (Time::getMillisecondCounterHiRes() - t0 < gap)
+                        {
+                            wait (30);
+                            w.view().runTimerNow();
+                            if (burst >= 2) { lowest = jmin (lowest, w.view().master.testPeak (kT)); live = live && w.proc.displayLive; }
+                        }
+                        heldUp = heldUp || Time::getMillisecondCounterHiRes() - t0 > 1.3 * gap;
                     }
                 }
                 check1 ("audio in bursts " + String (gap, 0) + " ms apart: the displays stay up between them (lowest " + String (lowest, 1) + " dB, of -6.0)", live && lowest > -6.5f);

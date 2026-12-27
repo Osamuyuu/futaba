@@ -1,5 +1,4 @@
 #include "LookAndFeel.h"
-#include "Widgets.h"
 
 namespace fx
 {
@@ -11,6 +10,17 @@ void drawLine (juce::Graphics& g, const juce::String& text, juce::Rectangle<floa
     a.addLineOfText (font, text, 0.0f, 0.0f);
     a.justifyGlyphs (0, a.getNumGlyphs(), area.getX(), area.getY(), area.getWidth(), area.getHeight(), j);
     a.draw (g);
+}
+
+juce::String fitted (const juce::Font& font, const juce::String& text, float room)
+{
+    if (textWidth (font, text) <= room)
+        return text;
+    const auto dots = juce::String::charToString ((juce::juce_wchar) 0x2026);
+    for (int n = text.length() - 1; n > 0; --n)
+        if (const auto t = text.substring (0, n).trimEnd() + dots; textWidth (font, t) <= room)
+            return t;
+    return dots;
 }
 
 namespace
@@ -216,13 +226,6 @@ void FxLookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool is
     LookAndFeel_V4::getIdealPopupMenuItemSize (text, isSeparator, 0, width, height);
     if (! isSeparator)
         height = juce::jmax (height + 3, standardHeight);
-}
-
-juce::PopupMenu::Options FxLookAndFeel::getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label)
-{
-    const auto options = LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label);
-    auto* parent = menuParentForTesting();
-    return parent != nullptr ? options.withParentComponent (parent) : options;
 }
 
 // JUCE draws an item that cannot be chosen (the version in the settings menu) at half strength: hard to read

@@ -683,6 +683,12 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
     }
 
     // ---- meters (post master, before solo) and analysis
+    // Over: a stream that reaches full scale, or the output as it leaves here. The two streams together can reach it where
+    // neither does, and in Bypass it is the input that is heard.
+    double top = 0.0;
+    for (int c = 0; c < nCh; ++c)
+        for (int i = 0; i < n; ++i)
+            top = juce::jmax (top, std::abs (io[c][i]));
     const double msCoef = 1.0 - std::exp (-(double) n / (0.3 * sr));
     for (int s = 0; s < 2; ++s)
     {
@@ -703,7 +709,7 @@ void Engine::processSlice (double* const* io, int n, const double* const* sc, in
         const float pkf = (float) pk;
         while (pkf > cur && ! peak[s].compare_exchange_weak (cur, pkf)) {}
         rms[s].store ((float) std::sqrt (msAcc[s]), std::memory_order_relaxed);
-        if (pk > 1.0)
+        if (juce::jmax (pk, top) >= 1.0)
             clip[s].store (true, std::memory_order_relaxed);
     }
     rings[RingPostT].push (sT[0], nCh > 1 ? sT[1] : nullptr, n);

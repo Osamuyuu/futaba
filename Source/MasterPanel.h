@@ -1,5 +1,7 @@
 #pragma once
 
+#include <deque>
+
 #include "BandRefs.h"
 
 namespace fx
@@ -34,10 +36,10 @@ public:
     juce::PopupMenu createGdMenu() const;
     void gdMenuChosen (int);
 
-    juce::TextButton soloT { "Solo T" }, soloN { "Solo Tn" }, gdButton { "G" }, gdPopout, panModeButton { "PAN" };
+    PlainButton soloT { "Solo T" }, soloN { "Solo Tn" }, gdButton { "G" }, gdPopout, panModeButton { "PAN" };
     PairField output, range, pan, scale;
     ParamToggle phase, delta, bypass, eqBypass;
-    juce::TextButton tracking { "Tracking Bypass" }, matchButton;
+    PlainButton tracking { "Tracking Bypass" }, matchButton;
     std::function<void()> onGdPopout;
 
     float testPeak (int s) const noexcept { return level[s]; }
@@ -60,7 +62,8 @@ private:
     juce::RangedAudioParameter* pGdR[2] {};
     juce::RangedAudioParameter* pMpMode = nullptr;
     float level[2] { -100.0f, -100.0f }, hold[2] { -100.0f, -100.0f }, rmsDb[2] { -100.0f, -100.0f }, gdDb[2] {};
-    double holdUntil[2] {};
+    struct Peak { double at; float db; };
+    std::deque<Peak> peaks[2];                       // of the last 1.5 s, each lower than the one before it: the first is the highest
     bool clipped[2] {}, matchValid = false;
     float matchDb = 0.0f;
     juce::Rectangle<int> meterArea, clipBox[2], rows[9], simpleNames[2];

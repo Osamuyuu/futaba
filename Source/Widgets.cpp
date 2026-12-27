@@ -15,19 +15,45 @@ juce::Colour tintText (Tint t) noexcept
     }
 }
 
-// One notch of an ordinary wheel is 120 units on Windows, which JUCE hands over as 0.234. Touch pads and high-resolution
-// wheels send many small messages for the same movement: each counts for its size. On a Mac the events of a trackpad are
-// marked smooth; those of a mouse wheel come in another unit: one step each.
-float wheelNotches (const juce::MouseWheelDetails& w) noexcept
+namespace
 {
-    constexpr float notch = 0.5f * 120.0f / 256.0f;
-   #if JUCE_MAC
-    const bool partOfNotch = w.isSmooth;
-   #else
-    const bool partOfNotch = true;
-   #endif
-    const float steps = partOfNotch ? juce::jmin (1.0f, std::abs (w.deltaY) / notch) : 1.0f;
-    return w.deltaY > 0.0f ? steps : w.deltaY < 0.0f ? -steps : 0.0f;
+    // How far a wheel message turned the wheel: 1 = one notch of an ordinary wheel, upwards positive. That is 120 units on
+    // Windows, which JUCE hands over as 0.234. On a Mac the events of a trackpad are marked smooth; those of a mouse wheel
+    // come in another unit: one step each. (With Shift held a Mac turns the wheel sideways.)
+    float notchesOf (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) noexcept
+    {
+        constexpr float notch = 0.5f * 120.0f / 256.0f;
+        const float d = juce::exactlyEqual (w.deltaY, 0.0f) && e.mods.isShiftDown() ? w.deltaX : w.deltaY;
+       #if JUCE_MAC
+        const bool partOfNotch = w.isSmooth;
+       #else
+        const bool partOfNotch = true;
+       #endif
+        const float steps = partOfNotch ? juce::jmin (1.0f, std::abs (d) / notch) : 1.0f;
+        return d > 0.0f ? steps : d < 0.0f ? -steps : 0.0f;
+    }
+}
+
+int WheelRun::take (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (w.isInertial || e.mods.isAnyMouseButtonDown())
+        return 0;
+    const float d = notchesOf (e, w);
+    if (juce::exactlyEqual (d, 0.0f))
+        return 0;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (now - lastMs > 700.0)            // a new run: an undo step of its own
+    {
+        lastAction = -1;
+        sum = 0.0f;
+    }
+    lastMs = now;
+    if ((d > 0.0f) != (sum > 0.0f))      // the other way: from here
+        sum = 0.0f;
+    sum += d;
+    const int whole = (int) (sum + (d > 0.0f ? 0.001f : -0.001f));
+    sum -= (float) whole;
+    return whole;
 }
 
 //==============================================================================
@@ -141,7 +167,7 @@ void ValueField::resized()
 void ValueField::mouseDown (const juce::MouseEvent& e)
 {
     clickedOn (this);       // before this click's own step, gesture and start values
-    if (! isEnabled() || e.mods.isPopupMenu())
+    if (! isEnabled() || otherButton (e.mods))
         return;
     if (e.mods.isAltDown())
     {
@@ -152,7 +178,7 @@ void ValueField::mouseDown (const juce::MouseEvent& e)
     startNorm = param->getValue();
     startPartner = partner != nullptr ? partner->getValue() : 0.0f;
     startPx = lastPx = 0.0f;
-    dragFine = e.mods.isCommandDown();
+    dragFine = isFine (e.mods);
     dragging = true;
     beginGesture();
     repaint();
@@ -190,10 +216,10 @@ void ValueField::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging)
         return;
-    // the value goes by the distance from where the drag began. When Ctrl is pressed or let go on the way, the drag
-    // begins anew from there: measured with the new factor, the whole way so far would make the value jump
+    // the value goes by the distance from where the drag began. When Ctrl or Shift is pressed or let go on the way, the
+    // drag begins anew from there: measured with the new factor, the whole way so far would make the value jump
     const float px = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
-    if (e.mods.isCommandDown() != dragFine)
+    if (isFine (e.mods) != dragFine)
     {
         dragFine = ! dragFine;
         startNorm = param->getValue();
@@ -221,17 +247,19 @@ void ValueField::endDrag()
 // One notch is a 120th of the whole way: half a decibel of gain, a semitone of frequency.
 void ValueField::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const float notches = w.isInertial ? 0.0f : wheelNotches (w);      // (not by the momentum after the fingers have left a trackpad)
-    if (! isEnabled() || isEditing() || dragging || notches == 0.0f)
+    if (! isEnabled() || isEditing() || dragging)
+        return;
+    const int notches = wheel.take (e, w);
+    if (notches == 0)
         return;
     clickedOn (this);
-    const float step = notches / (e.mods.isCommandDown() ? 820.0f : 120.0f);
+    const float step = (float) notches / (isFine (e.mods) ? 820.0f : 120.0f);
     const float from = param->getValue(), fromPartner = partner != nullptr ? partner->getValue() : 0.0f;
     float d = step;
-    // "Auto" fills the lowest part of a scale: as many steps at once as it takes to leave it
+    // "Auto" fills the lowest part of a scale, and a fine step can be less than the value's own: as many as it takes to move it
     for (int i = 0; i < 40 && std::abs (param->convertTo0to1 (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, from + d))) - from) < 1.0e-6f; ++i)
         d += step;
-    wheelEdit (processor, wheelAction, [&]
+    wheelEdit (processor, wheel, [&]
     {
         beginGesture();
         moveFrom (from, fromPartner, d);
@@ -245,7 +273,7 @@ void ValueField::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhe
 
 void ValueField::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (isEnabled() && ! e.mods.isAltDown())
+    if (isEnabled() && ! e.mods.isAltDown() && ! otherButton (e.mods))
         showEditor();
 }
 
@@ -384,7 +412,7 @@ void PairField::endLinked()
 void PairField::mouseDown (const juce::MouseEvent& e)
 {
     ValueField::clickedOn (this);       // before this click's own step, gestures and start values
-    if (! isEnabled() || e.mods.isPopupMenu())
+    if (! isEnabled() || otherButton (e.mods))
         return;
     if (e.mods.isAltDown())
     {
@@ -395,7 +423,7 @@ void PairField::mouseDown (const juce::MouseEvent& e)
         return;
     }
     startPx = lastPx = 0.0f;
-    dragFine = e.mods.isCommandDown();
+    dragFine = isFine (e.mods);
     beginLinked();
 }
 
@@ -404,7 +432,7 @@ void PairField::mouseDrag (const juce::MouseEvent& e)
     if (! linking)
         return;
     const float px = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
-    if (e.mods.isCommandDown() != dragFine)       // from here on with the other factor (see ValueField::mouseDrag)
+    if (isFine (e.mods) != dragFine)              // from here on with the other factor (see ValueField::mouseDrag)
     {
         dragFine = ! dragFine;
         startT = t.getParameter()->getValue();
@@ -417,9 +445,9 @@ void PairField::mouseDrag (const juce::MouseEvent& e)
 
 void PairField::mouseUp (const juce::MouseEvent&) { endLinked(); }
 
-void PairField::mouseDoubleClick (const juce::MouseEvent&)
+void PairField::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (isEnabled())
+    if (isEnabled() && ! otherButton (e.mods))
     {
         setPlainGesture (n.getParameter(), plainValue (t.getParameter()));
         if (onUserChange) onUserChange();
@@ -428,7 +456,7 @@ void PairField::mouseDoubleClick (const juce::MouseEvent&)
 
 //==============================================================================
 ChoiceButton::ChoiceButton (juce::AudioProcessorValueTreeState& s, const juce::String& id, juce::StringArray names)
-    : juce::Button (id),
+    : LeftOnly (id),
       param (dynamic_cast<juce::AudioParameterChoice*> (s.getParameter (id))),
       attachment (*param, [this] (float) { repaint(); }, nullptr),
       shortNames (std::move (names))
@@ -489,7 +517,7 @@ void ChoiceButton::clicked()
 
 //==============================================================================
 ParamToggle::ParamToggle (juce::AudioProcessorValueTreeState& s, const juce::String& id, const juce::String& label)
-    : juce::TextButton (label), attachment (s, id, *this)
+    : PlainButton (label), attachment (s, id, *this)
 {
     setClickingTogglesState (true);
 }
@@ -573,6 +601,32 @@ void GearButton::paintButton (juce::Graphics& g, bool over, bool down)
     const auto r = getLocalBounds().toFloat();
     g.setColour (over || down ? pal().text : pal().textDim);
     g.fillPath (makeGear (r.getCentreX(), r.getCentreY(), juce::jmin (r.getWidth(), r.getHeight()) * 0.31f));
+}
+
+//==============================================================================
+void PresetBox::showPopup()
+{
+    if (! isEnabled())
+        return;
+    if (onOpen) onOpen();
+    auto menu = *getRootMenu();
+    const int now = getSelectedId();
+    for (juce::PopupMenu::MenuItemIterator i (menu, true); i.next();)
+        if (auto& item = i.getItem(); item.itemID != 0)
+            item.isTicked = item.itemID == now;
+    menu.setLookAndFeel (&getLookAndFeel());
+    auto options = juce::PopupMenu::Options().withTargetComponent (this).withItemThatMustBeVisible (now).withInitiallySelectedItem (now)
+                                             .withMinimumWidth (getWidth()).withMaximumNumColumns (1).withStandardItemHeight (getHeight() - 8);
+    if (auto* parent = menuParentForTesting())
+        options = options.withParentComponent (parent);
+    juce::Component::SafePointer<PresetBox> safe (this);
+    menu.showMenuAsync (options, [safe] (int id)
+    {
+        if (safe == nullptr)
+            return;
+        safe->hidePopup();
+        if (id > 0 && safe->onChoose) safe->onChoose (id);
+    });
 }
 
 //==============================================================================

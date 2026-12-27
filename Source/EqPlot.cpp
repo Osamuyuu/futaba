@@ -68,7 +68,6 @@ EqPlot::EqPlot (FxAudioProcessor& p)
 
     setHint (maskType, ko (u8"Analysis Type — Realtime: 지금 / Histogram: 최근 몇 초 평균 / Both: 둘 다. 붉을수록 심함, 옅은 회보라 = EQ로 없앤 부분"));
     setHint (maskSens, ko (u8"Sensitivity — 낮추면 심하게 가려지는 곳만, 높이면 약한 마스킹까지 표시"));
-    setHint (maskRef, ko (u8"Reference — 비교할 트랙(같은 플러그인을 꽂은 트랙) 또는 사이드체인 입력. 그 스펙트럼이 선으로 보입니다"));
     setHint (maskDir, ko (u8"방향 — 이 트랙이 Reference를 가리는 곳 ↔ Reference가 이 트랙을 가리는 곳"));
     setHint (nameEdit, ko (u8"다른 트랙의 Reference 목록에 보일 이 트랙의 이름 (클릭해서 변경). DAW가 트랙 이름을 알려주면 그대로 씁니다"));
 
@@ -117,26 +116,51 @@ float EqPlot::analyzerY (float dbfs) const
 }
 float EqPlot::scaleFor (int s) const { return plainValue (pScale[s]) * 0.01f; }
 
-float EqPlot::neededRange() const
+// The handles stand at the gains; the curves can go further: Scale, bands on top of each other, the peak of a steep low cut.
+// Downwards only what has a gain counts: a cut or a notch goes to nothing, whatever the range.
+float EqPlot::neededRange()
 {
     float need = 3.0f;
-    for (auto& r : refs)
-    {
-        if (! r.isOn())
-            continue;
-        for (int s = 0; s < 2; ++s)
+    std::vector<float> up ((size_t) nPts), down ((size_t) nPts);
+    for (int s = 0; s < 2; ++s)
+        for (int grp = 0; grp < 5; ++grp)
         {
-            const float g = r.gain (s);
-            need = juce::jmax (need, std::abs (g));
-            if (r.dynFor (s))
-                need = juce::jmax (need, std::abs (g + plainValue (r.r[s])));
+            if (! groupUsed[grp])
+                continue;
+            std::fill (up.begin(), up.end(), 0.0f);
+            std::fill (down.begin(), down.end(), 0.0f);
+            for (int b = 0; b < kNumBands; ++b)
+            {
+                const auto& r = refs[b];
+                if (! r.isOn() || (proc.isStereo() ? groupOf (b) : 0) != grp || (int) cache[b][s].db.size() != nPts)
+                    continue;
+                const float g = r.gain (s), range = r.dynFor (s) ? plainValue (r.r[s]) : 0.0f;
+                need = juce::jmax (need, std::abs (g), std::abs (g + range));
+                const auto& set = cache[b][s];
+                const auto& reach = std::abs (range) > 0.05f ? bandCurve (reachCache[b][s], set.type, set.slope, set.f, (g + range) * scaleFor (s), set.q) : set.db;
+                for (size_t i = 0; i < (size_t) nPts; ++i)
+                {
+                    up[i] += juce::jmax (set.db[i], reach[i]);
+                    if (r.hasGain())
+                        down[i] += juce::jmin (set.db[i], reach[i]);
+                }
+            }
+            for (size_t i = 0; i < (size_t) nPts; ++i)
+                need = juce::jmax (need, up[i], -down[i]);
         }
-    }
     return need * 1.12f;
+}
+
+void EqPlot::showGroupOf (int band)
+{
+    if (const int grp = groupOf (band); grp != 0 && refs[band].isOn() && proc.isStereo())
+        proc.uiCurveGroup = grp;
+    repaint();
 }
 
 void EqPlot::fitZoom()
 {
+    updateCurves();
     const float need = neededRange();
     int z = 3;
     for (int i = 0; i < 4; ++i)
@@ -260,8 +284,10 @@ void EqPlot::rebuildAxis()
         const double w = 2.0 * juce::MathConstants<double>::pi * juce::jmin ((double) f, 0.499 * axisSr) / axisSr;
         sinSq[(size_t) i] = std::sin (w * 0.5) * std::sin (w * 0.5);
     }
-    for (auto& band : cache)    for (auto& c : band) c.type = -1;
-    for (auto& band : dynCache) for (auto& c : band) c.type = -1;
+    for (auto* curves : { cache, dynCache, reachCache })
+        for (int b = 0; b < kNumBands; ++b)
+            for (int s = 0; s < 2; ++s)
+                curves[b][s].type = -1;
     for (auto& t : trace)
         t.assign ((size_t) nPts, -200.0f);
 }
@@ -375,6 +401,7 @@ void EqPlot::updateAnalyzer (bool fresh, float dt)
     while (axisSr > 60000.0 * mult && mult < 8) mult *= 2;
     int order = 10 + juce::jlimit (0, 3, res);
     for (int m = mult; m > 1; m /= 2) ++order;
+    order = juce::jmin (order, AnalysisRing::kMaxOrder);
     if (fft == nullptr || order != fftOrder)
     {
         fftOrder = order;
@@ -543,6 +570,7 @@ void EqPlot::updateMaskDetail (bool fresh, float dt)
     while (axisSr > 60000.0 * mult && mult < 8) mult *= 2;
     int order = 13;
     for (int m = mult; m > 1; m /= 2) ++order;
+    order = juce::jmin (order, AnalysisRing::kMaxOrder);
     if (maskFft == nullptr || order != maskFftOrder)
     {
         maskFftOrder = order;
@@ -623,25 +651,15 @@ void EqPlot::tick (bool fresh, float dt)
     const bool maskOn = maskShown();
     if (maskOn != maskStrip.isVisible() || (! simple && anyAssigned()) != groupBar.isVisible())
         layoutChildren();
+    updateCurves();
     if (simple && drag.band < 0)            // (the scale stays as it is while something is dragged on it)
     {
         const float need = neededRange();
-        const float fit = need <= 12.0f ? 12.0f : need <= 18.0f ? 18.0f : 30.0f;
+        const float fit = need <= 12.0f ? 12.0f : need <= 18.0f ? 18.0f : need <= 30.0f ? 30.0f : need <= 60.0f ? 60.0f : 90.0f;
         if (fit > simpleRange || need < fit * 0.95f)
             simpleRange = fit;
     }
 
-    // a band just assigned to a channel: focus its curve group, as the selector would
-    for (int b = 0; b < kNumBands; ++b)
-    {
-        const int grp = groupOf (b);
-        auto& last = lastGroup[b];
-        if (! simple && last >= 0 && grp != last && grp != 0 && refs[b].isOn() && proc.isStereo())
-            proc.uiCurveGroup = grp;
-        last = grp;
-    }
-
-    updateCurves();
     updateAnalyzer (fresh, dt);
     updateMasking (fresh, dt);
     buildMaskImage();
@@ -649,7 +667,9 @@ void EqPlot::tick (bool fresh, float dt)
 
     if (maskOn)
     {
-        maskRef.setButtonText (refName());
+        const auto name = refName();
+        maskRef.setButtonText (fitted (getLookAndFeel().getTextButtonFont (maskRef, maskRef.getHeight()), name, (float) maskRef.getWidth() - 10.0f));
+        setHint (maskRef, ko (u8"Reference: ") + name + ko (u8" — 비교할 트랙(이 플러그인을 꽂은 트랙)이나 사이드체인. 선 = 그 트랙의 소리"));
         maskDir.setButtonText (pMaskDir->getValue() > 0.5f ? ko (u8"Reference → 이 트랙") : ko (u8"이 트랙 → Reference"));
         if (! nameEdit.isBeingEdited())
         {
@@ -1338,20 +1358,32 @@ void EqPlot::setBandOn (int band, bool on)
     setPlainGesture (refs[band].on, on ? 1.0f : 0.0f);
 }
 
+// Shift changes the Q, except on the handle of a Range, which has none: there it goes in fine steps, as Ctrl does.
+bool EqPlot::isQDrag (Part part, const juce::ModifierKeys& mods) noexcept
+{
+    return mods.isShiftDown() && part != PartRangeT && part != PartRangeN;
+}
+bool EqPlot::isFineOn (Part part, const juce::ModifierKeys& mods) noexcept
+{
+    return ! mods.isAltDown() && (mods.isCommandDown() || (mods.isShiftDown() && ! isQDrag (part, mods)));
+}
+
 void EqPlot::beginDrag (Part part, int band, juce::Point<float> at, const juce::ModifierKeys& mods)
 {
     drag = {};
     drag.part = part;
     drag.band = band;
     drag.start = drag.last = at;
-    drag.fine = mods.isCommandDown() && ! mods.isAltDown();
-    drag.shift = mods.isShiftDown();
+    drag.fine = isFineOn (part, mods);
+    drag.shift = isQDrag (part, mods);
     choose (band);
     readDragStart();
     if (mods.isCommandDown() && mods.isAltDown())
     {
-        // momentary solo while the mouse is down
+        // solo while the mouse is down
         drag.soloing = true;
+        drag.soloBefore = proc.soloBand.load();
+        drag.soloSrcBefore = proc.soloBandSrc.load();
         proc.soloBandSrc.store (part == PartT || part == PartTabT || part == PartRangeT ? (int) TriTransient
                                 : part == PartN || part == PartTabN || part == PartRangeN ? (int) TriTonal : (int) TriBoth);
         proc.soloBand.store (band);
@@ -1378,7 +1410,10 @@ void EqPlot::endDrag()
         p->endChangeGesture();
     dragOpen.clear();
     if (drag.soloing)
-        proc.soloBand.store (-1);
+    {
+        proc.soloBandSrc.store (drag.soloSrcBefore);
+        proc.soloBand.store (drag.soloBefore);
+    }
     drag = {};
 }
 
@@ -1421,6 +1456,8 @@ void EqPlot::mouseDown (const juce::MouseEvent& e)
         }
         return;
     }
+    if (otherButton (e.mods))
+        return;
     proc.beginUserActionEarly();       // a click here can switch a band on or off right away
     if (band >= 0 && e.mods.isAltDown() && ! e.mods.isCommandDown())
     {
@@ -1472,7 +1509,7 @@ void EqPlot::mouseDrag (const juce::MouseEvent& e)
     // The values go by the distance from the start of the drag. Ctrl changes how far that takes them and Shift what is
     // moved: when one of them is pressed or let go on the way, the drag starts anew from there. Otherwise the whole way
     // so far would be taken with the new meaning, and the value would jump.
-    const bool fine = e.mods.isCommandDown() && ! e.mods.isAltDown(), shift = e.mods.isShiftDown();
+    const bool fine = isFineOn (drag.part, e.mods), shift = isQDrag (drag.part, e.mods);
     if (fine != drag.fine || shift != drag.shift)
     {
         drag.fine = fine;
@@ -1554,6 +1591,8 @@ void EqPlot::mouseUp (const juce::MouseEvent&)
 
 void EqPlot::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (otherButton (e.mods))
+        return;
     int band = -1;
     const auto part = hitTest (e.position, band);
     if (band < 0 || (part != PartT && part != PartN))
@@ -1573,24 +1612,22 @@ void EqPlot::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDe
 {
     int band = -1;
     const auto part = hitTest (e.position, band);
-    if (band < 0 || w.deltaY == 0.0f || w.isInertial)      // (not by the momentum after the fingers have left a trackpad)
+    if (band < 0)
+        return;
+    if (band != wheelBand)
+        wheel = {};
+    wheelBand = band;
+    const int notches = wheel.take (e, w);
+    if (notches == 0)
         return;
     const auto& r = refs[band];
-    // a run of wheel steps on one band is an undo step of its own (there is no mouse click to start one)
-    if (band != wheelBand || proc.getUserActionCount() != wheelAction)
+    const float f = std::pow (1.15f, (float) notches * (isFine (e.mods) ? 0.15f : 1.0f));      // 15 % a notch
+    wheelEdit (proc, wheel, [&]
     {
-        proc.beginUserAction();
-        wheelBand = band;
-        wheelAction = proc.getUserActionCount();
-    }
-    const float f = std::pow (1.15f, wheelNotches (w));      // 15 % a notch
-    for (int s = 0; s < 2; ++s)
-    {
-        if ((part == PartT && s == kN) || (part == PartN && s == kT))
-            continue;
-        setPlainGesture (r.q[s], juce::jlimit (0.1f, 20.0f, plainValue (r.q[s]) * f));
-    }
-    proc.endUserAction();
+        for (int s = 0; s < 2; ++s)
+            if (! (part == PartT && s == kN) && ! (part == PartN && s == kT))
+                setPlainGesture (r.q[s], juce::jlimit (0.1f, 20.0f, plainValue (r.q[s]) * f));
+    });
 }
 
 juce::PopupMenu EqPlot::createBandMenu (int band) const

@@ -115,6 +115,7 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
     addAndMakeVisible (q);
     addChildComponent (pan);
     setHint (panMode, ko (u8"Pan Mode — Pan (L/R): 효과를 좌우로 / Width (M/S): 가운데·양옆으로 / Left·Right·Mid·Side: 그 채널에만"));
+    panMode.onUserChange = [this] { if (onAssigned) onAssigned(); };
     addChildComponent (panMode);
 }
 
@@ -238,8 +239,14 @@ void BandColumn::resized()
     head.removeFromLeft (2);
     if (isNumbered (band))
     {
-        popoutButton.setBounds (head.removeFromRight (18));
-        head.removeFromRight (2);
+        // (the details belong to the EQ panel: where they cannot open, there is no button for them)
+        const bool details = ! collapsed && ! panPanel;
+        popoutButton.setVisible (details);
+        if (details)
+        {
+            popoutButton.setBounds (head.removeFromRight (18));
+            head.removeFromRight (2);
+        }
         typeButton->setBounds (head);
     }
     if (collapsed)
@@ -327,6 +334,7 @@ BandEditor::BandEditor (FxAudioProcessor& p) : proc (p)
             proc.uiDynOpen ^= (1 << b);
             layoutChanged();
         };
+        columns.back()->onAssigned = [this, b] { if (onAssigned) onAssigned (b); };
     }
     eqButton.onClick = [this] { proc.uiPanel = 0; layoutChanged(); };
     panButton.onClick = [this] { proc.uiPanel = 1; layoutChanged(); };

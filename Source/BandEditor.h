@@ -18,14 +18,14 @@ public:
 
     int band;
     BandRefs refs;
-    juce::TextButton activeButton, soloButton, dynButton, popoutButton;
+    PlainButton activeButton, soloButton, dynButton, popoutButton;
     std::unique_ptr<ChoiceButton> typeButton, notchSource, keyButton, widthButton;
     ChoiceButton slopeButton, panMode;
     std::unique_ptr<ValueField> freqField;           // numbered bands
     std::unique_ptr<PairField> freqPair;             // HP / LP: separate cutoffs
     std::unique_ptr<PairField> gain, range, thresh, ratio, attack, release;
     PairField q, pan;
-    std::function<void()> onPopout;
+    std::function<void()> onPopout, onAssigned;      // the details opened or closed; another Pan mode picked here
 
     juce::PopupMenu createSoloMenu() const;
     void soloMenuChosen (int);
@@ -53,8 +53,9 @@ public:
     void collapseDynamics();
     BandColumn& getColumn (int band) { return *columns[(size_t) band]; }
 
-    juce::TextButton eqButton { "EQ" }, panButton { "Pan" }, resetButton { "Reset" }, dynCloseButton { "Dyn x" }, collapseButton;
+    PlainButton eqButton { "EQ" }, panButton { "Pan" }, resetButton { "Reset" }, dynCloseButton { "Dyn x" }, collapseButton;
     std::function<void()> onLayoutChanged;
+    std::function<void (int band)> onAssigned;
 
     static constexpr int kHeaderH = 30, kRowH = 27, kMargin = 104, kMeterH = 18;
 

@@ -27,6 +27,8 @@ inline juce::Font uiFont (float height, bool bold = false)
 void drawLine (juce::Graphics&, const juce::String&, juce::Rectangle<float> area, juce::Justification);
 inline void drawLine (juce::Graphics& g, const juce::String& t, juce::Rectangle<int> area, juce::Justification j) { drawLine (g, t, area.toFloat(), j); }
 inline float textWidth (const juce::Font& f, const juce::String& t) { return juce::GlyphArrangement::getStringWidth (f, t); }
+/** The text where there is room for it, otherwise as much of it as there is, ending in "...". */
+juce::String fitted (const juce::Font&, const juce::String& text, float room);
 
 /** The font size of a button or list, where it is not the usual one. */
 inline void setFontHeight (juce::Component& c, float height) { c.getProperties().set ("fontHeight", height); }
@@ -56,7 +58,6 @@ public:
     juce::Font getLabelFont (juce::Label&) override;
     juce::Font getPopupMenuFont() override;
     void getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardHeight, int& width, int& height) override;
-    juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox&, juce::Label&) override;
     void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY,
                        int buttonW, int buttonH, juce::ComboBox&) override;
     void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,

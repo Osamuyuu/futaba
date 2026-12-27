@@ -28,7 +28,8 @@ public:
 
     juce::String getHint() const;
     void themeChanged();
-    void fitZoom();                                   // smallest range that shows every handle
+    void fitZoom();                                   // smallest range that shows every handle and curve
+    void showGroupOf (int band);                      // a band was given to a channel in this window: its curves come forward
 
     /** The Simple view: larger handles and numbers, no analyzer scale, masking or curve groups; the range follows the
         handles by itself. */
@@ -65,6 +66,7 @@ public:
     float testMaskHistogram (int post, int band) const { return maskHist[post][band]; }
     float testTrace (int ring, float hz) const;
     float testCurveDb (int stream, float hz) const;
+    int testFftOrder() const noexcept { return juce::jmax (fftOrder, maskFftOrder); }
     const juce::Image& testMaskImage() const noexcept { return maskImage; }      // one pixel row, a column per graph pixel
     const std::vector<float>& testMaskColumns (int post) const noexcept { return post != 0 ? colPost : colPre; }
     static juce::Colour maskColour (float amount, bool light) noexcept;
@@ -87,6 +89,7 @@ private:
         juce::Point<float> start, last;           // where the drag began (or a modifier last changed), and the last event
         float f0[2] {}, g0[2] {}, q0[2] {}, r0[2] {};   // the band's values at start
         bool soloing = false, fine = false, shift = false;
+        int soloBefore = -1, soloSrcBefore = 0;         // the band that was soloed before, to go back to
     };
     struct BandCurve
     {
@@ -123,7 +126,9 @@ private:
     juce::String refName() const;
     float scaleFor (int s) const;
     bool maskShown() const { return ! simple && pMaskOn->getValue() > 0.5f; }
-    float neededRange() const;                        // dB, to show every handle
+    float neededRange();                              // dB, to show every handle and every curve
+    static bool isFineOn (Part, const juce::ModifierKeys&) noexcept;
+    static bool isQDrag (Part, const juce::ModifierKeys&) noexcept;
     float handleR() const noexcept   { return simple ? 13.0f : 10.0f; }
     float rangeR() const noexcept    { return simple ? 8.0f : 6.5f; }
     float tabOffset() const noexcept { return simple ? 24.0f : 16.0f; }
@@ -149,7 +154,7 @@ private:
     std::vector<double> sinSq;
     double axisSr = 0.0;
 
-    BandCurve cache[kNumBands][2], dynCache[kNumBands][2];
+    BandCurve cache[kNumBands][2], dynCache[kNumBands][2], reachCache[kNumBands][2];      // as set, now, with its whole Range
     std::vector<float> total[5][2], dynTotal[2];      // groups: Main, Mid, Side, Left, Right
     bool groupUsed[5] {}, dynShown = false;
 
@@ -177,8 +182,8 @@ private:
     Drag drag;
     std::vector<juce::RangedAudioParameter*> dragOpen;   // the parameters this drag has changed: their gestures are open
     int hoverBand = -1;
-    int wheelBand = -1, wheelAction = -1;             // the band and user action of the running wheel undo step
-    int lastGroup[kNumBands] { -1, -1, -1, -1, -1, -1, -1, -1 };
+    int wheelBand = -1;                               // the band the wheel is turned over
+    WheelRun wheel;
     Part hoverPart = PartNone;
     juce::Point<float> lastMouse;
 
@@ -187,9 +192,9 @@ private:
     TextLabel maskTitle, sensLabel, refLabel, nameLabel, maskFull;
     ChoiceButton maskType;
     ValueField maskSens;
-    juce::TextButton maskRef, maskDir;
+    PlainButton maskRef, maskDir;
     juce::Label nameEdit;
-    juce::TextButton groupButtons[6];
+    PlainButton groupButtons[6];
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EqPlot)
 };

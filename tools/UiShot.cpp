@@ -37,6 +37,12 @@ static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char
     return a;
 }
 
+/** The theme in the settings file. */
+static ThemeId savedTheme()
+{
+    return ThemeManager::getSettingsFile().loadFileAsString().contains ("val=\"" + String (themeName (ThemeId::Dark)) + "\"") ? ThemeId::Dark : ThemeId::Sakura;
+}
+
 static int picturesNotWritten = 0;
 static void savePng (Component& c, const File& f, float scale = 1.0f)
 {
@@ -742,6 +748,686 @@ struct ViewTests
         check1 ("  all of them at once: \"" + all + "\", one click ends them all", all == "TRACKING +4" && listeningModes (w.proc).isEmpty() && ! v.listenMark.isVisible());
     }
 
+    //------------------------------------------------------------------------------------------------ 5) what was reported of the window
+    /** Opens the list of presets and picks one there. */
+    void pick (Window& w, int index)
+    {
+        auto& box = w.view().presetBox;
+        const int lit = box.getSelectedId() - 1, n = w.proc.presets.getNames().size();
+        box.showPopup();
+        wait (10);
+        if (auto* menu = openMenu())
+        {
+            for (int i = lit; i != index; i = (i + 1) % n) menu->keyPressed (KeyPress (KeyPress::downKey));
+            menu->keyPressed (KeyPress (KeyPress::returnKey));
+        }
+        wait (30);
+        PopupMenu::dismissAllActiveMenus();
+        w.tick();
+    }
+    int indexOf (Window& w, const String& preset) { w.proc.presets.refresh(); return w.proc.presets.getNames().indexOf (preset); }
+    static int coloured (Window& w, Component& c, Rectangle<int> area, Colour a, Colour b)      // pixels
+    {
+        const auto img = w.ed().createComponentSnapshot (w.ed().getLocalArea (&c, area), true, 1.0f, SoftwareImageType());
+        int n = 0;
+        for (int y = 0; y < img.getHeight(); ++y)
+            for (int x = 0; x < img.getWidth(); ++x)
+                for (auto want : { a, b })
+                {
+                    const auto got = img.getPixelAt (x, y);
+                    n += std::abs (got.getRed() - want.getRed()) + std::abs (got.getGreen() - want.getGreen()) + std::abs (got.getBlue() - want.getBlue()) <= 6 ? 1 : 0;
+                }
+        return n;
+    }
+
+    void findings()
+    {
+        say ("what was reported of the window:");
+        {
+            Window w;
+            auto& plot = w.plot();
+            auto none = [&] { w.proc.presets.load (0); w.set (pid::source, 0.0f); w.set (pid::sclT, 100.0f); w.set (pid::sclN, 100.0f); };
+            auto both = [&] (int b, const char* t, const char* n, float v) { w.set (b, t, v); w.set (b, n, v); };
+            auto peak = [&] (int b, float hz, float db) { w.set (b, "on", 1.0f); w.set (b, "type", (float) Peak); w.set (b, "freq", hz); both (b, "gT", "gN", db); };
+            struct Case { const char* name; std::function<void()> set; bool below; };
+            const Case cases[] = {
+                { "+10 dB with Scale at 200 %", [&] { peak (2, 1000.0f, 10.0f); w.set (pid::sclT, 200.0f); w.set (pid::sclN, 200.0f); }, false },
+                { "-10 dB with Scale at 200 %", [&] { peak (2, 1000.0f, -10.0f); w.set (pid::sclT, 200.0f); w.set (pid::sclN, 200.0f); }, true },
+                { "+30 dB with Scale at 200 %", [&] { peak (2, 1000.0f, 30.0f); w.set (pid::sclT, 200.0f); w.set (pid::sclN, 200.0f); }, false },
+                { "two bands of +10 dB on one frequency", [&] { peak (2, 1000.0f, 10.0f); peak (3, 1000.0f, 10.0f); }, false },
+                { "HP, 12 dB/oct, Q 10", [&] { w.set (0, "on", 1.0f); w.set (0, "slope", 1.0f); both (0, "freq", "freq2", 100.0f); both (0, "qT", "qN", 10.0f); }, false } };
+            for (const bool simple : { true, false })
+            {
+                theme().setSimple (simple);
+                for (auto& c : cases)
+                {
+                    if (! simple && String (c.name).startsWith ("+30"))
+                        continue;                          // (the Full view's largest range is 30 dB)
+                    none();
+                    c.set();
+                    if (! simple) { w.proc.uiZoom = 0; w.tick(); w.view().zoomButton.onClick(); }
+                    w.tick(); w.tick();
+                    float top = 0.0f;
+                    for (int s = 0; s < 2; ++s)
+                        for (float hz = 20.5f; hz < 19900.0f; hz *= 1.005f) top = jmax (top, (c.below ? -1.0f : 1.0f) * plot.testCurveDb (s, hz));
+                    check1 ((simple ? "F5 " : "F5 Full, Zoom: ") + String (c.name) + ": the curve (" + String (top, 1) + " dB) is inside the graph (" + String (plot.rangeDb(), 0) + " dB)", top <= plot.rangeDb());
+                }
+            }
+            theme().setSimple (true);
+            none();
+            w.set (0, "on", 1.0f); w.set (0, "slope", 4.0f); both (0, "freq", "freq2", 300.0f);
+            w.tick(); w.tick();
+            check ("  a low cut going down to nothing is no reason for a larger range", plot.rangeDb(), 12.0f, 0.0f);
+        }
+        {
+            const auto dir = PresetManager::getUserDirectory();
+            dir.createDirectory();
+            dir.getChildFile ("Zz Broken.xml").replaceWithText ("<nothing");
+            const auto stray = testRoot.getChildFile ("stray.xml");
+            stray.replaceWithText ("no preset");
+            Window w;
+            theme().setSimple (true);
+            auto& v = w.view();
+            w.proc.presets.load (2);
+            w.tick();
+            const auto name = v.presetBox.getText();
+            const auto was = w.values();
+            pick (w, indexOf (w, "Zz Broken"));
+            check1 ("F8 a preset that cannot be read, picked from the list: the box says what is loaded (\"" + v.presetBox.getText() + "\"), the bar that it was not", v.presetBox.getText() == name
+                        && w.values() == was && v.hintLabel.getText().contains (ko (u8"못했습니다")));
+            v.hintLabel.setText ({});
+            v.fileChosen (4, stray);
+            w.tick();
+            check1 ("  a file that is no preset, Load: \"" + v.hintLabel.getText() + "\"", v.presetBox.getText() == name && v.hintLabel.getText().contains (ko (u8"못했습니다")));
+            v.hintLabel.setText ({});
+            v.fileChosen (5, stray);
+            w.tick();
+            check1 ("  ... Import", v.presetBox.getText() == name && v.hintLabel.getText().contains (ko (u8"못했습니다")));
+            v.hintLabel.setText ({});
+            v.fileChosen (3, dir.getChildFile ("Zz Broken.xml").getChildFile ("no folder").getChildFile ("x.xml"));
+            w.tick();
+            check1 ("  ... a file that cannot be written", v.hintLabel.getText().contains (ko (u8"못했습니다")));
+            dir.getChildFile ("Zz Broken.xml").deleteFile();
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            auto& side = w.view().bands.getColumn (2).panMode;
+            w.set (2, "on", 1.0f);
+            w.tick();
+            side.setIndex (AssignSide);
+            w.tick();
+            check ("F9 a band given to Side here: the curves of Side come forward", (float) w.proc.uiCurveGroup, 2.0f, 0.0f);
+            w.proc.uiCurveGroup = 5;
+            press (w, w.view().bButton);
+            press (w, w.view().aButton);
+            check ("  A/B leaves View All as it is", (float) w.proc.uiCurveGroup, 5.0f, 0.0f);
+            MemoryBlock session;
+            w.proc.getStateInformation (session);
+            w.proc.presets.load (0);
+            w.tick();
+            w.proc.setStateInformation (session.getData(), (int) session.getSize());
+            w.tick();
+            check ("  so does a session loaded into the open window", (float) w.proc.uiCurveGroup, 5.0f, 0.0f);
+            w.set (2, "pmode", (float) AssignLeft);
+            w.tick();
+            check ("  and automation", (float) w.proc.uiCurveGroup, 5.0f, 0.0f);
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            w.proc.uiDynOpen = 1 << 3;
+            w.set (3, "on", 1.0f); w.set (3, "type", (float) Peak); w.set (3, "freq", 200.0f); w.set (3, "dyn", (float) TriBoth);
+            w.set (3, "rT", -24.0f); w.set (3, "rN", -24.0f); w.set (3, "thT", -80.0f); w.set (3, "thN", -80.0f);
+            w.play (signal, 0.6);
+            auto& col = w.view().bands.getColumn (3);
+            auto lit = [&] { return coloured (w, col, col.getDynMeterArea(), pal().rmsBar[0], pal().rmsBar[1]); };
+            const int working = lit();
+            w.set (3, "on", 0.0f);
+            w.play (signal, 0.3);
+            const int off = lit();
+            w.set (3, "on", 1.0f);
+            w.play (signal, 0.3);
+            w.set (pid::eqbyp, 1.0f);
+            w.play (signal, 0.3);
+            check1 ("F10 GAIN CHANGE of a band that is off, or behind EQ Bypass, is empty (" + String (working) + " pixels at work, " + String (off) + " off, " + String (lit()) + " bypassed)",
+                    working > 50 && off == 0 && lit() == 0);
+        }
+        {
+            Window w;
+            theme().setSimple (true);
+            w.proc.presets.load (3);
+            w.tick();
+            const auto of = w.values();
+            w.view().bands.resetAll();
+            w.tick();
+            const bool changed = w.values() != of;
+            pick (w, 3);
+            check1 ("F11 the preset whose name is shown, picked again after changes: loaded again", changed && w.values() == of);
+        }
+        {
+            Window a, b;
+            a.view().fileChosen (3, PresetManager::getUserDirectory().getChildFile ("Zz Fresh.xml"));
+            b.view().presetBox.showPopup();
+            wait (10);
+            auto* menu = openMenu();
+            const bool there = menu != nullptr && probe::shoot (*menu).has ("Zz Fresh");
+            PopupMenu::dismissAllActiveMenus();
+            wait (20);
+            check1 ("F12 a preset saved in one window is in the other's list", there);
+            PresetManager::getUserDirectory().getChildFile ("Zz Fresh.xml").deleteFile();
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            showcase (w);
+            w.proc.soloBandSrc.store (TriTonal);
+            w.proc.soloBand.store (2);
+            const auto h = w.plot().handlePos (4, kT);
+            const int mods = ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier | ModifierKeys::altModifier;
+            w.plot().mouseDown (at (w.plot(), h, h, 1, false, mods));
+            const int during = w.proc.soloBand.load();
+            w.plot().mouseUp (at (w.plot(), h, h, 1, false, mods));
+            check1 ("F13 [S] on band 2, then band 4 heard with Ctrl+Alt: band 2 afterwards (band " + String (w.proc.soloBand.load()) + ")",
+                    during == 4 && w.proc.soloBand.load() == 2 && w.proc.soloBandSrc.load() == TriTonal);
+            w.proc.soloBand.store (-1);
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            auto& bands = w.view().bands;
+            auto& col = bands.getColumn (2);
+            const int usual = col.typeButton->getWidth();
+            const bool there = col.popoutButton.isVisible();
+            press (w, bands.panButton);
+            const bool gone = ! col.popoutButton.isVisible() && col.typeButton->getWidth() > usual;
+            press (w, bands.eqButton);
+            press (w, bands.collapseButton);
+            const bool goneToo = ! col.popoutButton.isVisible() && col.typeButton->getWidth() > usual;
+            press (w, bands.collapseButton);
+            check1 ("F14 the button for the details is there where it opens them, and nowhere else", there && gone && goneToo && col.popoutButton.isVisible() && col.typeButton->getWidth() == usual);
+        }
+        {
+            Window w, other;
+            theme().setSimple (false);
+            const String longName ("Drums / Overheads Left+Right (parallel)");
+            other.proc.setInstanceName (longName);
+            w.ed().setSize (FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH);
+            w.set (pid::maskOn, 1.0f);
+            w.tick();
+            w.plot().referenceMenuChosen (3 + other.proc.getSlotIndex());
+            w.tick();
+            auto& b = w.plot().getMaskRefButton();
+            const auto cut = static_cast<TextButton&> (b).getButtonText();
+            check1 ("F15 the name of a reference that is too long ends in ... (\"" + cut + "\"), the hint has all of it",
+                    cut.endsWith (String::fromUTF8 (u8"\u2026")) && longName.startsWith (cut.dropLastCharacters (1)) && cut.length() > 8
+                        && textWidth (w.view().getLookAndFeel().getTextButtonFont (static_cast<TextButton&> (b), b.getHeight()), cut) <= (float) b.getWidth() - 6.0f
+                        && w.view().hintFor (&b).contains (longName));
+        }
+        {
+            Window w;
+            String over;
+            for (const bool simple : { true, false })
+                for (const float scale : { 0.75f, 1.0f, 2.0f })
+                {
+                    theme().setSimple (simple);
+                    theme().setScale (scale);
+                    w.ed().setSize (roundToInt (FxAudioProcessorEditor::kMinW * scale), roundToInt (FxAudioProcessorEditor::kMinH * scale));
+                    w.tick();
+                    auto& last = simple ? w.view().versionLabel : w.view().latencyLabel;
+                    const int end = w.ed().getLocalArea (&last, last.getLocalBounds()).getRight();
+                    for (auto* c : w.ed().getChildren())
+                        if (auto* grip = dynamic_cast<ResizableCornerComponent*> (c))
+                            if (end > grip->getX()) over << (simple ? " Simple" : " Full") << " " << String (scale) << " by " << String (end - grip->getX());
+                }
+            theme().setScale (1.0f);
+            check1 ("F16 the corner that resizes the window lies on no text" + over, over.isEmpty());
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            w.proc.setRateAndBufferSizeDetails (384000.0, 512);
+            w.proc.prepareToPlay (384000.0, 512);
+            w.set (pid::anRes, 3.0f);
+            w.set (pid::maskOn, 1.0f);
+            w.tick();
+            AudioBuffer<float> buf (2, 512);
+            MidiBuffer midi;
+            for (int k = 0; k < 4; ++k) { buf.clear(); w.proc.processBlock (buf, midi); }
+            w.tick();
+            check1 ("S2 at 384 kHz the spectrum reads no more than its memory holds (2^" + String (w.plot().testFftOrder()) + ")", w.plot().testFftOrder() <= AnalysisRing::kMaxOrder);
+            w.set (pid::maskOn, 0.0f);
+        }
+        {
+            // a window larger than the screen (D5)
+            using Editor = FxAudioProcessorEditor;
+            struct Case { Rectangle<int> area; int w, h; float scale; Editor::Fit want; };
+            const Case cases[] = { { { 0, 0, 1920, 960 }, 1240, 780, 1.0f, { 1240, 780, 1.0f } },         // it fits: as it is
+                                   { { 0, 0, 1920, 960 }, 1240, 780, 1.25f, { 1240, 768, 1.25f } },       // the size gives way
+                                   { { 0, 0, 1920, 960 }, 2600, 1700, 1.0f, { 1920, 960, 1.0f } },
+                                   { { 0, 0, 1920, 960 }, 1240, 780, 2.0f, { 1240, 700, 960.0f / 700.0f } },      // then the scale
+                                   { { 0, 0, 1366, 648 }, 1240, 780, 1.0f, { 1240, 700, 648.0f / 700.0f } },
+                                   { { 0, 0, 1024, 688 }, 1240, 780, 1.0f, { 1120, 752, 1024.0f / 1120.0f } },
+                                   { {}, 2600, 1700, 2.0f, { 2600, 1700, 2.0f } } };
+            String wrong;
+            for (auto& x : cases)
+            {
+                const auto f = Editor::fitInto (x.area, x.w, x.h, x.scale);
+                if (std::abs (f.w - x.want.w) > 1 || std::abs (f.h - x.want.h) > 1 || std::abs (f.scale - x.want.scale) > 0.001f)
+                    wrong << " [" << x.area.toString() << ": " << f.w << " x " << f.h << " at " << String (f.scale, 3) << "]";
+            }
+            check1 ("D5 what does not fit the screen: first the size gives way, then the scale" + wrong, wrong.isEmpty());
+
+            const auto usual = Editor::screenForTesting();
+            const auto file = testRoot.getChildFile ("screen.settings"), before = ThemeManager::getSettingsFile();
+            ThemeManager::setSettingsFileForTesting (file);
+            auto p = std::make_unique<FxAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, 48000.0, 512);
+            p->uiWidth = 1500; p->uiHeight = 900;
+            Editor::screenForTesting() = { 0, 0, 1366, 728 };
+            {
+                std::unique_ptr<AudioProcessorEditor> ed (p->createEditor());
+                theme().setScale (2.0f);
+                const bool small = ed->getWidth() <= 1366 && ed->getHeight() <= 648 && ed->getHeight() > 600;
+                check1 ("  a small screen: " + String (ed->getWidth()) + " x " + String (ed->getHeight()) + ", the stored size and the picked scale stay",
+                        small && p->uiWidth == 1500 && p->uiHeight == 900 && std::abs (theme().getScale() - 2.0f) < 0.001f);
+            }
+            Editor::screenForTesting() = { 0, 0, 5000, 5000 };
+            {
+                std::unique_ptr<AudioProcessorEditor> ed (p->createEditor());
+                check1 ("  on a large one they count again: " + String (ed->getWidth()) + " x " + String (ed->getHeight()), ed->getWidth() == 3000 && ed->getHeight() == 1800);
+                theme().setScale (1.0f);
+            }
+            Editor::screenForTesting() = { 0, 0, 1366, 728 };
+            {
+                std::unique_ptr<AudioProcessorEditor> ed (p->createEditor());
+                ed->setSize (1200, 640);
+                check1 ("  resized there by hand: that is the size from now on", p->uiWidth < 1500 && p->uiHeight < 900);
+            }
+            Editor::screenForTesting() = usual;
+            ThemeManager::setSettingsFileForTesting (before);
+            file.deleteFile();
+        }
+        theme().setSimple (true);
+    }
+
+    //------------------------------------------------------------------------------------------------ 6) habits every window of the family has
+    template <typename Type> static void collect (Component& c, std::vector<Type*>& found)
+    {
+        for (auto* k : c.getChildren())
+            if (k->isVisible())
+            {
+                if (auto* f = dynamic_cast<Type*> (k)) found.push_back (f);
+                collect (*k, found);
+            }
+    }
+    static MouseWheelDetails turn (float notches, bool smooth = false)
+    {
+        MouseWheelDetails d {};
+        d.deltaY = 0.5f * 120.0f / 256.0f * notches;
+        d.isSmooth = smooth;
+        return d;
+    }
+    /** What a stretch of audio with these peaks looks like to the window. */
+    static void arrives (Window& w, float peakT, float peakN)
+    {
+        w.proc.engine.peak[kT].store (peakT);
+        w.proc.engine.peak[kN].store (peakN);
+        w.proc.blockCount.fetch_add (1);
+    }
+
+    void habits()
+    {
+        say ("habits every window of the family has:");
+        const Point<float> p0 (6.0f, 6.0f);
+        for (const bool simple : { true, false })
+        {
+            Window w;
+            theme().setSimple (simple);
+            const String view (simple ? "Simple: " : "Full: ");
+            for (int b = 0; b < kNumBands; ++b) w.set (b, "on", 1.0f);
+            for (int b = 1; b <= 6; ++b) { w.set (b, "type", (float) Peak); w.set (b, "dyn", (float) TriBoth); }
+            w.set (pid::gdOn, (float) TriBoth);
+            w.proc.uiDynOpen = 0x7e;
+            w.proc.uiGdOpen = true;
+            w.set (pid::maskOn, 1.0f);
+            w.view().bands.refresh();
+            w.tick();
+            if (! simple) w.ed().setSize (1400, 1000);
+            w.tick();
+
+            // ---- the wheel
+            std::vector<ValueField*> fields;
+            collect (w.view(), fields);
+            String apart, early, stuck, coarse, held, other;
+            int looked = 0;
+            for (auto* f : fields)
+            {
+                auto* p = f->getParameter();
+                if (! f->isEnabled())
+                    continue;
+                ++looked;
+                const auto name = " " + p->getName (40);
+                auto wheel = [&] (float notches, int times, int mods = 0) { for (int i = 0; i < times; ++i) f->mouseWheelMove (at (*f, p0, p0, 0, false, mods), turn (notches, std::abs (notches) < 1.0f)); };
+                for (const float from : { p->getDefaultValue(), 0.4f })
+                {
+                    auto back = [&] { p->setValueNotifyingHost (from); wait (1); f->mouseWheelMove (at (*f, p0, p0, 0, false, 0), turn (-1.0f)); p->setValueNotifyingHost (from); };
+                    back();
+                    const float v0 = p->getValue();
+                    wheel (1.0f, 1);
+                    const float one = p->getValue();
+                    wheel (1.0f, 9);
+                    const float ten = p->getValue();
+                    back();
+                    wheel (0.05f, 4);
+                    if (std::abs (p->getValue() - v0) > 1.0f / 119.0f) early << name;           // a fifth of a notch
+                    wheel (0.05f, 16);
+                    if (std::abs (p->getValue() - one) > 1.0e-4f) apart << name;
+                    wheel (0.05f, 180);
+                    if (std::abs (p->getValue() - ten) > 1.0e-4f) stuck << name;
+                }
+                p->setValueNotifyingHost (0.4f);
+                const float v0 = p->getValue();
+                auto moved = [&] (int mods) { p->setValueNotifyingHost (0.4f); if (auto* other = f->getPartner()) other->setValueNotifyingHost (0.4f); drag (w, *f, p0, p0.translated (0.0f, -66.0f), ModifierKeys::leftButtonModifier | mods); return std::abs (p->getValue() - v0); };
+                const float plain = moved (0), shift = moved (ModifierKeys::shiftModifier), ctrl = moved (ModifierKeys::commandModifier);
+                if (plain < 0.2f || shift > plain * 0.3f || std::abs (shift - ctrl) > 1.0e-4f || shift < 0.01f) coarse << name;
+                p->setValueNotifyingHost (0.4f);
+                f->mouseDown (at (*f, p0, p0, 1, false));
+                wheel (1.0f, 3, ModifierKeys::leftButtonModifier);
+                f->mouseUp (at (*f, p0, p0, 1, false));
+                wheel (1.0f, 3, ModifierKeys::rightButtonModifier);
+                if (std::abs (p->getValue() - v0) > 1.0e-6f) held << name;
+                for (const int button : { ModifierKeys::rightButtonModifier, ModifierKeys::middleButtonModifier })
+                {
+                    drag (w, *f, p0, p0.translated (0.0f, -40.0f), button);
+                    f->mouseDoubleClick (at (*f, p0, p0, 2, false, button));
+                    drag (w, *f, p0, p0, button | ModifierKeys::altModifier);
+                    if (std::abs (p->getValue() - v0) > 1.0e-6f || f->isEditing()) other << name;
+                    ValueField::clickedOn (nullptr);
+                }
+            }
+            say ("    (" + view + String (looked) + " number boxes)");
+            check1 (view + "small wheel messages add up to a notch" + apart, looked > 4 && apart.isEmpty());
+            check1 ("  a fifth of a notch does not run away" + early, early.isEmpty());
+            check1 ("  two hundred of them are ten notches: no box stands still" + stuck, stuck.isEmpty());
+            check1 (view + "Shift moves a number as finely as Ctrl" + coarse, coarse.isEmpty());
+            check1 (view + "the wheel does nothing while a mouse button is down" + held, held.isEmpty());
+            check1 (view + "the right and the middle button change no number" + other, other.isEmpty());
+
+            // ---- the other buttons on everything that can be pressed
+            std::vector<Button*> buttons;
+            collect (w.view(), buttons);
+            std::vector<PairField*> pairs;
+            collect (w.view(), pairs);
+            w.set (2, "gN", -3.0f);
+            w.tick();
+            const auto values = w.values();
+            String changed;
+            int pressed = 0;
+            for (const int button : { ModifierKeys::rightButtonModifier, ModifierKeys::middleButtonModifier })
+            {
+                for (auto* b : buttons)
+                {
+                    if (! b->isEnabled() || b->getWidth() == 0)
+                        continue;
+                    const int panel = w.proc.uiPanel, zoom = w.proc.uiZoom, slot = w.proc.getActiveSlot(), chosen = w.plot().getChosen(), preset = w.proc.presets.getCurrentIndex(), open = w.proc.uiDynOpen;
+                    const auto c = b->getLocalBounds().getCentre().toFloat();
+                    click (w, *b, c, button);
+                    wait (15);
+                    if (w.values() != values || openMenu() != nullptr || panel != w.proc.uiPanel || zoom != w.proc.uiZoom || slot != w.proc.getActiveSlot() || chosen != w.plot().getChosen()
+                        || preset != w.proc.presets.getCurrentIndex() || open != w.proc.uiDynOpen || theme().isSimple() != simple)
+                    {
+                        changed << " " << (b->getButtonText().isNotEmpty() ? b->getButtonText() : b->getName());
+                        PopupMenu::dismissAllActiveMenus();
+                        theme().setSimple (simple);
+                    }
+                    ++pressed;
+                }
+                for (auto* pf : pairs)
+                {
+                    const auto g = pf->getGripBounds().getCentre().toFloat();
+                    drag (w, *pf, g, g.translated (0.0f, -40.0f), button);
+                    pf->mouseDoubleClick (at (*pf, g, g, 2, false, button));
+                    if (w.values() != values) changed << " grip:" << pf->t.getParameter()->getName (40);
+                    pressed++;
+                }
+            }
+            check1 (view + "the right and the middle button press nothing (of " + String (pressed) + "):" + changed, pressed > 20 && changed.isEmpty());
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            showcase (w);
+            auto& plot = w.plot();
+            const auto empty = Point<float> (plot.xForFreq (900.0f), plot.yForGain (10.0f));
+            const auto values = w.values();
+            for (auto a : { empty, plot.handlePos (4, kT), plot.handlePos (2, kT) })
+            {
+                drag (w, plot, a, a.translated (30.0f, -30.0f), ModifierKeys::middleButtonModifier);
+                drag (w, plot, a, a, ModifierKeys::middleButtonModifier | ModifierKeys::altModifier);
+                plot.mouseDoubleClick (at (plot, a, a, 2, false, ModifierKeys::middleButtonModifier));
+                plot.mouseDoubleClick (at (plot, a, a, 2, false, ModifierKeys::rightButtonModifier));
+                plot.mouseWheelMove (at (plot, a, a, 0, false, ModifierKeys::leftButtonModifier), turn (1.0f));
+            }
+            check1 ("the graph: the middle button moves, makes and joins nothing, the wheel nothing while a button is down", w.values() == values);
+            const auto h = plot.handlePos (4, kT);
+            const float q = w.get (4, "qT");
+            for (int i = 0; i < 40; ++i) plot.mouseWheelMove (at (plot, h, h, 0, false, 0), turn (0.025f, true));
+            check ("  its wheel in small messages: Q x 1.15 a notch", w.get (4, "qT") / q, 1.15f, 0.01f);
+            w.set (4, "dyn", (float) TriBoth); w.set (4, "rT", -6.0f); w.set (4, "rN", 3.0f);
+            w.tick();
+            auto far = [&] (int mods)
+            {
+                w.set (4, "rT", -6.0f);
+                w.tick();
+                const auto r = plot.rangeHandlePos (4, kT);
+                drag (w, plot, r, r.translated (0.0f, 50.0f), ModifierKeys::leftButtonModifier | mods);
+                return std::abs (w.get (4, "rT") + 6.0f);
+            };
+            const float plain = far (0), ctrl = far (ModifierKeys::commandModifier), shift = far (ModifierKeys::shiftModifier);
+            check1 ("  a Range handle with Ctrl and with Shift: a fifth of the way (" + String (plain, 2) + ", " + String (ctrl, 2) + ", " + String (shift, 2) + " dB)",
+                    plain > 1.0f && ctrl < plain * 0.3f && std::abs (ctrl - shift) < 0.02f && shift > 0.1f);
+        }
+
+        // ---- a pause ends a run of wheel steps
+        {
+            Window w;
+            theme().setSimple (true);
+            showcase (w);
+            auto& f = w.strip().streams->t;
+            auto& plot = w.plot();
+            const auto h = plot.handlePos (4, kT);
+            struct Wheel { const char* name; std::function<void()> step; String id; };
+            const Wheel wheels[] = { { "a number", [&] { f.mouseWheelMove (at (f, p0, p0, 0, false, 0), turn (1.0f)); }, pid::band (2, "gT") },
+                                     { "the Q in the graph", [&] { plot.mouseWheelMove (at (plot, h, h, 0, false, 0), turn (1.0f)); }, pid::band (4, "qT") } };
+            for (auto& x : wheels)
+            {
+                const float v0 = w.get (x.id);
+                x.step(); x.step();
+                const float v1 = w.get (x.id);
+                wait (800);
+                x.step(); x.step();
+                w.proc.undo();
+                const float back = w.get (x.id);
+                w.proc.undo();
+                check1 (String ("the wheel on ") + x.name + ": a pause of 0.8 s begins a new Undo step", v1 > v0 && std::abs (back - v1) < 1.0e-4f && std::abs (w.get (x.id) - v0) < 1.0e-4f);
+            }
+        }
+
+        // ---- the meters
+        {
+            Window w;
+            theme().setSimple (true);
+            auto shown = [&]
+            {
+                const auto s = probe::shoot (w.view().master);
+                String numbers;
+                for (auto& t : s.texts) if (t.box.getBottom() < (float) w.view().master.getClipArea (kT).getBottom()) numbers << t.text.trim() << " ";
+                return numbers;
+            };
+            const double t0 = Time::getMillisecondCounterHiRes();
+            auto run = [&] (double until) { while (Time::getMillisecondCounterHiRes() - t0 < until) { arrives (w, 0.01f, 0.01f); wait (25); w.view().runTimerNow(); } };
+            arrives (w, 0.5f, 0.5f); w.view().runTimerNow();
+            run (1000.0);
+            arrives (w, 0.25f, 0.25f); w.view().runTimerNow();
+            const auto first = shown();
+            run (1700.0);
+            const auto second = shown();
+            run (2900.0);
+            check1 ("the peak numbers: the highest of the last 1.5 s (-6 dB at 0 s, -12 dB at 1 s; at 1 s \"" + first + "\", at 1.7 s \"" + second + "\", at 2.9 s \"" + shown() + "\")",
+                    first.contains ("-6.0") && second.contains ("-12.0") && ! shown().contains ("-12.0") && shown().contains ("-40"));
+        }
+        {
+            Window w;
+            theme().setSimple (false);
+            for (const double gap : { 380.0, 750.0 })
+            {
+                float lowest = 0.0f;
+                bool live = true;
+                for (int burst = 0; burst < 5; ++burst)
+                {
+                    arrives (w, 0.5f, 0.5f);
+                    w.view().runTimerNow();
+                    const double t0 = Time::getMillisecondCounterHiRes();
+                    while (Time::getMillisecondCounterHiRes() - t0 < gap)
+                    {
+                        wait (30);
+                        w.view().runTimerNow();
+                        if (burst >= 2) { lowest = jmin (lowest, w.view().master.testPeak (kT)); live = live && w.proc.displayLive; }
+                    }
+                }
+                check1 ("audio in bursts " + String (gap, 0) + " ms apart: the displays stay up between them (lowest " + String (lowest, 1) + " dB, of -6.0)", live && lowest > -6.5f);
+            }
+            const double t0 = Time::getMillisecondCounterHiRes();
+            while (Time::getMillisecondCounterHiRes() - t0 < 2500.0) { wait (30); w.view().runTimerNow(); }
+            check1 ("  and fall when nothing more comes (" + String (w.view().master.testPeak (kT), 1) + " dB)", ! w.proc.displayLive && w.view().master.testPeak (kT) < -20.0f);
+        }
+        {
+            // the lamps: also when it is the two streams together that go over, or the input behind Bypass
+            for (const bool bypassed : { false, true })
+            {
+                Window w;
+                auto& m = w.view().master;
+                theme().setSimple (true);
+                w.set (pid::bypass, bypassed ? 1.0f : 0.0f);
+                if (bypassed) { w.set (pid::outT, -30.0f); w.set (pid::outN, -30.0f); }
+                auto play = [&] (float level)
+                {
+                    AudioBuffer<float> buf (2, 512);
+                    MidiBuffer midi;
+                    float most = 0.0f;
+                    double ph = 0.0;
+                    for (int k = 0; k < 90; ++k)
+                    {
+                        for (int i = 0; i < 512; ++i, ph += MathConstants<double>::twoPi * 997.0 / 48000.0)
+                            for (int c = 0; c < 2; ++c) buf.setSample (c, i, level * (float) std::sin (ph));
+                        w.proc.processBlock (buf, midi);
+                        most = jmax (most, buf.getMagnitude (0, 512));
+                    }
+                    w.tick();
+                    return most;
+                };
+                const float quiet = play (0.97f);
+                const bool dark = ! m.testClip (kT) && ! m.testClip (kN);
+                const float loud = play (1.0001f);
+                check1 (String (bypassed ? "in Bypass" : "at work") + ": the lamps are dark below 0 dBFS (" + String (quiet, 3) + ") and lit when the output reaches it (" + String (loud, 4) + ")",
+                        dark && loud >= 1.0f && m.testClip (kT) && m.testClip (kN));
+                m.mouseDown (at (m, m.getClipArea (kT).getCentre().toFloat(), {}, 1, false, ModifierKeys::rightButtonModifier));
+                const bool still = m.testClip (kT);
+                m.mouseDown (at (m, m.getClipArea (kT).getCentre().toFloat(), {}, 1, false));
+                check1 ("  a click puts them out, the right button does not", still && ! m.testClip (kT));
+            }
+        }
+
+        // ---- the settings file
+        {
+            const auto file = testRoot.getChildFile ("habits.settings");
+            const auto usual = ThemeManager::getSettingsFile();
+            ThemeManager::setSettingsFileForTesting (file);
+            {
+                Window w;
+                theme().setTheme (ThemeId::Dark);
+                theme().setScale (1.25f);
+                theme().setSimple (false);
+                file.replaceWithText ("<PROPERTIES><VALUE name=\"th");              // somebody else is writing it
+                theme().setSimple (true);
+                check1 ("a settings file that could not be read for once: nothing changes on the screen", currentTheme() == ThemeId::Dark && std::abs (theme().getScale() - 1.25f) < 0.001f);
+            }
+            {
+                Window w;
+                check1 ("  and the next choice does not lose the others", theme().isSimple() && currentTheme() == ThemeId::Dark && std::abs (theme().getScale() - 1.25f) < 0.001f);
+            }
+            for (const auto* text : { "nan", "inf", "-1", "nonsense", "1e30" })
+            {
+                file.replaceWithText ("<PROPERTIES><VALUE name=\"scale\" val=\"" + String (text) + "\"/></PROPERTIES>");
+                Window w;
+                check1 ("  a scale of \"" + String (text) + "\" in it: " + String (theme().getScale(), 2) + ", " + String (w.ed().getWidth()) + " x " + String (w.ed().getHeight()),
+                        std::isfinite (theme().getScale()) && theme().getScale() >= 0.75f && theme().getScale() <= 2.0f && w.ed().getWidth() >= 800 && w.ed().getWidth() <= 2 * 1240);
+            }
+            ThemeManager::setSettingsFileForTesting (usual);
+            file.deleteFile();
+        }
+
+        // ---- Copy
+        {
+            Window w;
+            theme().setTheme (ThemeId::Sakura);
+            theme().setScale (1.0f);
+            theme().setSimple (false);
+            auto& v = w.view();
+            v.bButton.onClick();                      // (into a slot that was never used nothing is copied that Undo could take back)
+            w.set (2, "on", 1.0f);
+            v.aButton.onClick();
+            w.tick();
+            const bool before = v.undoButton.isEnabled();
+            v.copyButton.onClick();
+            check1 ("Copy: its hint names Undo, and the Undo button is lit at once", ! before && v.undoButton.isEnabled() && v.hintFor (&v.copyButton).contains ("Undo"));
+            v.undoButton.onClick();
+            check1 ("  Undo: Redo is lit at once", ! v.undoButton.isEnabled() && v.redoButton.isEnabled());
+        }
+
+        // ---- hints
+        for (const bool simple : { true, false })
+        {
+            Window w;
+            theme().setSimple (simple);
+            w.proc.uiDynOpen = 1 << 3;
+            w.proc.uiGdOpen = true;
+            w.set (pid::maskOn, 1.0f);
+            w.play (signal, 0.3);
+            auto& v = w.view();
+            const auto usual = v.hintFor (nullptr);
+            StringArray none;
+            int seen = 0;
+            auto look = [&] (const String& what, Point<int> place)
+            {
+                auto* under = v.getComponentAt (place);
+                ++seen;
+                if (under == &v || under == nullptr || v.hintFor (under) == usual || v.hintFor (under).isEmpty()) none.addIfNotAlreadyThere (what.trim());
+            };
+            auto s = probe::shoot (v);
+            for (auto& t : s.texts)
+            {
+                const auto place = t.box.getCentre().toInt();
+                if (! v.plot.getBounds().contains (place) && ! v.hintLabel.getBounds().contains (place) && t.text.trim() != "FUTABA") look (t.text, place);
+            }
+            std::vector<Button*> buttons;
+            collect (v, buttons);
+            for (auto* b : buttons) look (b->getName(), v.getLocalArea (b, b->getLocalBounds()).getCentre());
+            for (int k = 0; k < 2; ++k)
+            {
+                const auto place = v.master.getPosition();
+                look ("lamp", v.master.getClipArea (k).getCentre() + place);
+                look ("meter", Point<int> (v.master.getClipArea (k).getCentreX(), v.master.getMeterArea().getCentreY()) + place);
+            }
+            if (! simple)
+                for (auto* c : v.plot.getMaskStrip().getChildren())
+                    if (c->isVisible()) look ("mask strip " + String (c->getParentComponent()->getIndexOfChildComponent (c)), v.getLocalArea (c, c->getLocalBounds()).getCentre());
+            check1 (String (simple ? "Simple" : "Full") + ": every control, caption, lamp and meter says what it is (" + String (seen) + "). Without a hint: " + none.joinIntoString (", "), seen > 20 && none.isEmpty());
+        }
+        theme().setSimple (true);
+    }
+
     //------------------------------------------------------------------------------------------------ 5) the numbers
     static bool isKorean (const String& s)
     {
@@ -1071,6 +1757,8 @@ struct ViewTests
         inHand();
         simpleControls();
         hiddenCount();
+        findings();
+        habits();
         numbers();
         everySize();
         atRest();
@@ -1091,6 +1779,7 @@ int main (int mainArgc, char* mainArgv[])
     Component stage;
     stage.setSize (1240, 780);
     menuParentForTesting() = &stage;
+    FxAudioProcessorEditor::screenForTesting() = { 0, 0, 20000, 20000 };      // (whatever the machine this runs on has)
 
     say ("real settings file (not touched): " + ThemeManager::getSettingsFile().getFullPathName());
     say ("real preset folder (not touched): " + PresetManager::getUserDirectory().getFullPathName());
@@ -2054,7 +2743,7 @@ int main (int mainArgc, char* mainArgv[])
         auto imgB = edB->createComponentSnapshot (edB->getLocalBounds(), true, 1.0f);
         check1 ("Dark: this window redrawn", sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Dark).bar));
         check1 ("  the other open window too", sameColour (imgB.getPixelAt (4, 4), paletteFor (ThemeId::Dark).bar));
-        check1 ("  saved (temp settings file)", ThemeManager::loadSaved() == ThemeId::Dark && testRoot.getChildFile ("test.settings").existsAsFile());
+        check1 ("  saved (temp settings file)", savedTheme() == ThemeId::Dark && testRoot.getChildFile ("test.settings").existsAsFile());
 
         const int w0 = ed->getWidth(), h0 = ed->getHeight();
         view.settingsMenuChosen (12);     // 125 %
@@ -2127,7 +2816,7 @@ int main (int mainArgc, char* mainArgv[])
     settle();
     {
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
-        check1 ("Sakura again: redrawn and saved", sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Sakura).bar) && ThemeManager::loadSaved() == ThemeId::Sakura);
+        check1 ("Sakura again: redrawn and saved", sameColour (img.getPixelAt (4, 4), paletteFor (ThemeId::Sakura).bar) && savedTheme() == ThemeId::Sakura);
     }
     calm (2.0);
     savePng (*ed, File (prefix + "_sakura.png"), 2.0f);

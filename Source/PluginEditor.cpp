@@ -30,11 +30,14 @@ MainView::MainView (FxAudioProcessor& p)
 {
     // top bar
     presetBox.setTextWhenNothingSelected ("-");
-    presetBox.onChange = [this]
+    presetBox.onOpen = [this] { refreshPresetBox(); };        // (another window can have saved one meanwhile)
+    presetBox.onChoose = [this] (int id)
     {
-        const int id = presetBox.getSelectedId();
-        if (id > 0 && id - 1 != proc.presets.getCurrentIndex())
-            proc.presets.load (id - 1);
+        const auto name = proc.presets.getNames()[id - 1];
+        if (! proc.presets.load (id - 1))
+            tell (ko (u8"프리셋을 불러오지 못했습니다: ") + name + ko (u8" (파일이 없거나 손상됨). 지금 설정은 그대로입니다"));
+        refreshPresetBox();
+        plot.chooseOneThatIsOn();
     };
     prevButton.onClick = [this] { proc.presets.step (-1); };
     nextButton.onClick = [this] { proc.presets.step (+1); };
@@ -43,11 +46,11 @@ MainView::MainView (FxAudioProcessor& p)
         juce::Component::SafePointer<MainView> safe (this);
         showMenu (createSaveMenu(), saveButton, [safe] (int r) { if (safe != nullptr) safe->saveMenuChosen (r); });
     };
-    undoButton.onClick = [this] { proc.undo(); };
-    redoButton.onClick = [this] { proc.redo(); };
+    undoButton.onClick = [this] { proc.undo(); refreshHistory(); };
+    redoButton.onClick = [this] { proc.redo(); refreshHistory(); };
     aButton.onClick = [this] { proc.selectSlot (0); };
     bButton.onClick = [this] { proc.selectSlot (1); };
-    copyButton.onClick = [this] { proc.copyActiveToOther(); };
+    copyButton.onClick = [this] { proc.copyActiveToOther(); refreshHistory(); };
     analyzerMenu.setButtonText (juce::String::fromUTF8 (u8"▾"));
     zoomMenu.setButtonText (juce::String::fromUTF8 (u8"▾"));
     analyzerMenu.onClick = [this]
@@ -75,7 +78,7 @@ MainView::MainView (FxAudioProcessor& p)
     setHint (redoButton, ko (u8"Redo — 되돌린 변경 다시 적용"));
     setHint (aButton, ko (u8"A — 비교용 설정 A. A/B는 소리 설정만 바꿉니다 (Bypass·Solo·Delta·Analyzer·Masking은 그대로)"));
     setHint (bButton, ko (u8"B — 비교용 설정 B. 두 슬롯 모두 프로젝트와 함께 저장됩니다"));
-    setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽(A↔B) 슬롯에 복사"));
+    setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽(A↔B)에 복사. Undo로 되돌릴 수 있습니다"));
     setHint (analyzerButton, ko (u8"Analyzer — 스펙트럼 분석기 켜기/끄기"));
     setHint (analyzerMenu, ko (u8"Analyzer 옵션 — Source(All / Split / Transient / Tonal), Routing(Pre / Post), Resolution, Decay, Freeze"));
     setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역 표시. 켜면 그래프 위에 설정 줄이 나옵니다 (비교할 트랙에도 이 플러그인 필요)"));
@@ -104,6 +107,7 @@ MainView::MainView (FxAudioProcessor& p)
     strip.onChoose = [this] (int b) { plot.choose (b); };
     plot.onChosen = [this] (int b) { strip.show (b); };
     bands.onLayoutChanged = [this] { resized(); };
+    bands.onAssigned = [this] (int b) { plot.showGroupOf (b); };
     master.onGdPopout = [this]
     {
         proc.uiGdOpen = ! proc.uiGdOpen;
@@ -330,7 +334,12 @@ juce::PopupMenu MainView::createSaveMenu() const
 
 void MainView::saveMenuChosen (int r)
 {
-    if (r == 1)      { proc.presets.saveUser (proc.presets.getCurrentName()); refreshPresetBox(); }
+    if (r == 1)
+    {
+        if (! proc.presets.saveUser (proc.presets.getCurrentName()))
+            tell (ko (u8"저장하지 못했습니다: ") + proc.presets.getCurrentName() + ko (u8" (폴더 권한이나 남은 용량을 확인하세요)"));
+        refreshPresetBox();
+    }
     else if (r == 2) openSaveOverlay();
     else if (r >= 3 && r <= 5) chooseFile (r);
 }
@@ -350,14 +359,35 @@ void MainView::chooseFile (int what)
     {
         if (safe == nullptr)
             return;
-        const auto f = fc.getResult();
-        if (f == juce::File())
-            return;
-        if (what == 3)      safe->proc.presets.saveToFile (f.withFileExtension ("xml"));
-        else if (what == 4) safe->proc.presets.loadFromFile (f);
-        else                safe->proc.presets.importFile (f);
-        safe->refreshPresetBox();
+        if (const auto f = fc.getResult(); f != juce::File())
+            safe->fileChosen (what, f);
     });
+}
+
+void MainView::fileChosen (int what, const juce::File& f)
+{
+    const auto name = f.getFileName();
+    if (what == 3)
+    {
+        if (! proc.presets.saveToFile (f.withFileExtension ("xml")))
+            tell (ko (u8"저장하지 못했습니다: ") + name + ko (u8" (폴더 권한이나 남은 용량을 확인하세요)"));
+    }
+    else if (what == 4 ? ! proc.presets.loadFromFile (f) : ! proc.presets.importFile (f))
+        tell ((what == 4 ? ko (u8"불러오지 못했습니다: ") : ko (u8"가져오지 못했습니다: ")) + name + ko (u8" (Futaba 프리셋이 아니거나 손상됨)"));
+    refreshPresetBox();
+}
+
+void MainView::tell (const juce::String& text)
+{
+    notice = text;
+    noticeUntilMs = juce::Time::getMillisecondCounterHiRes() + 8000.0;
+    hintLabel.setText (notice);
+}
+
+void MainView::refreshHistory()
+{
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
 }
 
 void MainView::refreshPresetBox()
@@ -415,14 +445,14 @@ void MainView::openSaveOverlay()
 void MainView::closeSaveOverlay() { saveOverlay.reset(); }
 
 // (declared in Widgets.h: these controls know their parameters only)
-void fx::wheelEdit (juce::AudioProcessor& p, int& lastAction, const std::function<void()>& edit)
+void fx::wheelEdit (juce::AudioProcessor& p, WheelRun& run, const std::function<void()>& edit)
 {
     auto* f = dynamic_cast<FxAudioProcessor*> (&p);
     jassert (f != nullptr);
-    if (f->getUserActionCount() != lastAction)      // something else has been done since: a new step
+    if (f->getUserActionCount() != run.lastAction)  // something else has been done since: a new step
     {
         f->beginUserAction();
-        lastAction = f->getUserActionCount();
+        run.lastAction = f->getUserActionCount();
     }
     edit();
     f->endUserAction();
@@ -451,14 +481,18 @@ juce::String MainView::hintFor (juce::Component* c) const
 void MainView::timerCallback()
 {
     // audio arrives in bursts: move the displays only on new blocks, keep them between bursts,
-    // let them fall once nothing has arrived for a while
+    // let them fall once nothing has arrived for a while: longer than the bursts have been apart
     const double now = juce::Time::getMillisecondCounterHiRes();
     const auto blocks = proc.blockCount.load();
     const bool fresh = blocks != lastBlocks;
     lastBlocks = blocks;
     if (fresh)
+    {
+        const double gap = now - lastFreshMs;
+        usualGapMs = juce::jmax (0.9 * usualGapMs, gap < 1500.0 ? gap : 0.0);      // (more than that: it was stopped)
         lastFreshMs = now;
-    const bool stale = now - lastFreshMs >= 250.0;
+    }
+    const bool stale = now - lastFreshMs >= juce::jmax (250.0, 1.5 * usualGapMs);
     const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
     if (fresh || stale)
         lastTickMs = now;
@@ -474,8 +508,7 @@ void MainView::timerCallback()
     if (! simple && (bands.getWantedHeight() != lastBandHeight || gdPanel.isVisible() != proc.uiGdOpen))
         resized();
 
-    undoButton.setEnabled (proc.canUndo());
-    redoButton.setEnabled (proc.canRedo());
+    refreshHistory();
     const auto& p = pal();
     const int slot = proc.getActiveSlot();
     aButton.setColour (juce::TextButton::buttonColourId, slot == 0 ? p.buttonOn : p.field);
@@ -495,7 +528,7 @@ void MainView::timerCallback()
         latencyLabel.setText ("Latency " + juce::String (lat) + " smp" + (sr > 0.0 ? " (" + juce::String (1000.0 * lat / sr, 1) + " ms)" : juce::String()));
 
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr));
+    hintLabel.setText (now < noticeUntilMs ? notice : hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr));
 }
 
 void MainView::paint (juce::Graphics& g)
@@ -530,6 +563,9 @@ void MainView::resized()
         saveOverlay->setBounds (getLocalBounds());
 }
 
+// The corner that resizes the window is not scaled with the view: the smaller the scale, the more of the view it covers.
+int MainView::cornerWidth() const { return juce::roundToInt (std::ceil (18.0f / juce::jmax (0.1f, getTransform().mat00))) + 4; }
+
 void MainView::layoutSimple()
 {
     auto r = getLocalBounds();
@@ -558,7 +594,7 @@ void MainView::layoutSimple()
     titleArea = top.reduced (8, 0);
     listenMark.setBounds (titleArea.withSizeKeepingCentre (juce::jmin (300, titleArea.getWidth()), titleArea.getHeight()));
 
-    auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (12).withTrimmedRight (20);
+    auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (12).withTrimmedRight (cornerWidth());
     versionLabel.setBounds (hint.removeFromRight (110));
     hintLabel.setBounds (hint);
     strip.setBounds (r.removeFromBottom (SimpleStrip::kHeight));
@@ -606,7 +642,7 @@ void MainView::layoutFull()
     analyzerButton.setBounds (top.removeFromRight (74));
     titleArea = juce::Rectangle<int> (copyButton.getRight() + 8, 0, juce::jmax (0, analyzerButton.getX() - 16 - copyButton.getRight()), kHeaderH);
 
-    auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (10).withTrimmedRight (20);      // (the corner that resizes the window)
+    auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (10).withTrimmedRight (cornerWidth());
     latencyLabel.setBounds (hint.removeFromRight (230));
     hintLabel.setBounds (hint);
 
@@ -662,14 +698,53 @@ FxAudioProcessorEditor::~FxAudioProcessorEditor()
     proc.editorOpened (false);
 }
 
+FxAudioProcessorEditor::Fit FxAudioProcessorEditor::fitInto (juce::Rectangle<int> area, int w, int h, float s) noexcept
+{
+    if (area.isEmpty())
+        return { w, h, s };
+    const float room = juce::jmin ((float) area.getWidth() / (float) kMinW, (float) area.getHeight() / (float) kMinH);
+    const float used = juce::jmin (s, juce::jmax (0.5f, room));
+    return { juce::jmin (w, juce::jmax (kMinW, (int) ((float) area.getWidth() / used))),
+             juce::jmin (h, juce::jmax (kMinH, (int) ((float) area.getHeight() / used))), used };
+}
+
+juce::Rectangle<int>& FxAudioProcessorEditor::screenForTesting()
+{
+    static juce::Rectangle<int> area;
+    return area;
+}
+
+juce::Rectangle<int> FxAudioProcessorEditor::roomOnScreen() const
+{
+    auto area = screenForTesting();
+    if (area.isEmpty())
+    {
+        // where the window is, or, before it is on any screen, where the mouse is that opens it
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* d = isShowing() ? displays.getDisplayForRect (getScreenBounds()) : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+        if (d == nullptr)
+            d = displays.getPrimaryDisplay();
+        if (d == nullptr)
+            return {};
+        area = d->userArea;
+    }
+    return area.withTrimmedTop (80);
+}
+
+// What was picked and stored stays as it is, and counts again on a larger screen: only this window is smaller.
 void FxAudioProcessorEditor::applyScale (float s)
 {
-    scale = juce::jlimit (0.75f, 2.0f, s);
-    const int w = juce::jlimit (kMinW, kMaxW, proc.uiWidth), h = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
+    const juce::ScopedValueSetter<bool> now (fitting, true);
+    proc.uiWidth = juce::jlimit (kMinW, kMaxW, proc.uiWidth);
+    proc.uiHeight = juce::jlimit (kMinH, kMaxH, proc.uiHeight);
+    const auto fit = fitInto (roomOnScreen(), proc.uiWidth, proc.uiHeight, juce::jlimit (0.75f, 2.0f, s));
+    scale = fit.scale;
     setResizeLimits (juce::roundToInt (kMinW * scale), juce::roundToInt (kMinH * scale), juce::roundToInt (kMaxW * scale), juce::roundToInt (kMaxH * scale));
     view.setTransform (juce::AffineTransform::scale (scale));
-    setSize (juce::roundToInt ((float) w * scale), juce::roundToInt ((float) h * scale));
+    given = { juce::roundToInt ((float) fit.w * scale), juce::roundToInt ((float) fit.h * scale) };
+    setSize (given.x, given.y);
     resized();
+    view.resized();                 // (the corner that resizes the window takes more or less of it now)
 }
 
 void FxAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().bg); }
@@ -677,7 +752,11 @@ void FxAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().bg); }
 void FxAudioProcessorEditor::resized()
 {
     const int w = juce::roundToInt ((float) getWidth() / scale), h = juce::roundToInt ((float) getHeight() / scale);
-    proc.uiWidth = w;
-    proc.uiHeight = h;
+    if (! fitting && given != juce::Point<int> (getWidth(), getHeight()))
+    {
+        given = {};
+        proc.uiWidth = w;
+        proc.uiHeight = h;
+    }
     view.setBounds (0, 0, w, h);
 }

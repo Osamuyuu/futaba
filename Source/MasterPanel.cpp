@@ -142,6 +142,8 @@ void MasterPanel::gdMenuChosen (int r)
 
 void MasterPanel::mouseDown (const juce::MouseEvent& e)
 {
+    if (otherButton (e.mods))
+        return;
     for (int s = 0; s < 2; ++s)
         if (clipBox[s].expanded (4).contains (e.getPosition()))
         {
@@ -159,11 +161,11 @@ void MasterPanel::tick (bool fresh, float dt, double now)
     {
         const float db = fresh ? juce::Decibels::gainToDecibels (proc.engine.peak[s].exchange (0.0f), -100.0f) : -100.0f;
         level[s] = juce::jmax (db, level[s] - 24.0f * dt);
-        if (db >= hold[s] || now > holdUntil[s])
-        {
-            hold[s] = juce::jmax (db, level[s]);
-            holdUntil[s] = now + 1500.0;
-        }
+        auto& last = peaks[s];
+        while (! last.empty() && last.back().db <= db) last.pop_back();
+        last.push_back ({ now, db });
+        while (last.front().at < now - 1500.0) last.pop_front();
+        hold[s] = last.front().db;
         const float r = fresh ? juce::Decibels::gainToDecibels (proc.engine.rms[s].load(), -100.0f) : -100.0f;
         rmsDb[s] = fresh ? r : juce::jmax (-100.0f, rmsDb[s] - 24.0f * dt);
         gdDb[s] = fresh ? proc.engine.gdGainDb[s].load() : 0.0f;

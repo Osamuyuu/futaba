@@ -37,11 +37,56 @@ inline void setPlainGesture (juce::RangedAudioParameter* p, float v)
 /** Begins an undo step from inside a component's mouseDown that makes an edit at once (see
     FxAudioProcessor::beginUserActionEarly(), which this calls: these widgets only know the parameters). */
 void beginEarlyUserAction (juce::AudioProcessor&);
+/** The wheel over one control. What a trackpad or a high-resolution wheel sends in many small messages adds up until it is a
+    whole notch: every step is one of an ordinary wheel, and none is lost. A pause of 0.7 s ends a run of steps. */
+struct WheelRun
+{
+    /** Whole notches to go now, upwards positive (0: nothing yet). Nothing by the momentum after the fingers have left a
+        trackpad, and nothing while a mouse button is down. */
+    int take (const juce::MouseEvent&, const juce::MouseWheelDetails&);
+
+    int lastAction = -1;             // the undo step this run belongs to
+private:
+    float sum = 0.0f;
+    double lastMs = 0.0;
+};
 /** An edit made with the wheel. There is no mouse click to begin an undo step: a run of wheel steps on one control is one
-    of its own. lastAction belongs to the control (-1 to begin with). */
-void wheelEdit (juce::AudioProcessor&, int& lastAction, const std::function<void()>& edit);
-/** How far a wheel message turned the wheel: 1 = one notch of an ordinary wheel, upwards positive. */
-float wheelNotches (const juce::MouseWheelDetails&) noexcept;
+    of its own. */
+void wheelEdit (juce::AudioProcessor&, WheelRun&, const std::function<void()>& edit);
+
+/** Ctrl, Cmd or Shift: the movement goes in fine steps. */
+inline bool isFine (const juce::ModifierKeys& m) noexcept { return m.isCommandDown() || m.isCtrlDown() || m.isShiftDown(); }
+/** The right or the middle mouse button: nothing is moved or pressed with these. */
+inline bool otherButton (const juce::ModifierKeys& m) noexcept { return m.isRightButtonDown() || m.isMiddleButtonDown(); }
+
+/** JUCE's buttons answer every mouse button; these the left one only. */
+template <typename Base>
+class LeftOnly : public Base
+{
+public:
+    using Base::Base;
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        pressed = ! otherButton (e.mods) && ! e.mods.isPopupMenu();
+        if (pressed) Base::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (pressed) Base::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (std::exchange (pressed, false)) Base::mouseUp (e);
+    }
+
+private:
+    bool pressed = false;
+};
+using PlainButton = LeftOnly<juce::TextButton>;
+
+/** A place that is drawn and is no control, a name, a meter, a lamp: it has a hint, and hands clicks on to its parent. */
+class HintArea : public juce::Component
+{
+public:
+    void mouseDown (const juce::MouseEvent& e) override { if (auto* p = getParentComponent()) p->mouseDown (e.getEventRelativeTo (p)); }
+};
 
 /** Opens a pop-up menu at the target (or at the mouse) in the target's look. A menu is a window of its own: shown the
     plain way it comes up in JUCE's default colours and font. */
@@ -57,7 +102,7 @@ enum class Tint { Neutral, Transient, Tonal };
 juce::Colour tintText (Tint) noexcept;
 
 /** A value shown as text that is dragged like a slider.
-    Drag up / right or turn the wheel to raise, with Ctrl in fine steps, double-click to type, Alt-click to reset.
+    Drag up / right or turn the wheel to raise, with Ctrl or Shift in fine steps, double-click to type, Alt-click to reset.
     With a partner the field stands for two parameters (the same setting of Transient and Tonal): both move by the same
     amount on their scale, a typed value goes to both, and "1.40 / 0.70" is shown while they differ. */
 class ValueField : public juce::Component
@@ -108,7 +153,7 @@ private:
     float fontHeight = 15.0f;
     float startNorm = 0.0f, startPartner = 0.0f, startPx = 0.0f, lastPx = 0.0f;    // of the drag since Ctrl was last pressed or let go
     bool dragFine = false;
-    int wheelAction = -1;
+    WheelRun wheel;
     std::unique_ptr<juce::TextEditor> editor;
     juce::String textShown;                                   // what the text box opened with
 };
@@ -150,7 +195,7 @@ private:
 
 /** Button showing the current item of a choice parameter; a click opens the list. A short name can have several forms,
     "High Shelf|Hi Shelf": the first one that fits is shown. */
-class ChoiceButton : public juce::Button
+class ChoiceButton : public LeftOnly<juce::Button>
 {
 public:
     ChoiceButton (juce::AudioProcessorValueTreeState&, const juce::String& paramID, juce::StringArray shortNames = {});
@@ -179,7 +224,7 @@ private:
 };
 
 /** Toggle button bound to a bool parameter. */
-class ParamToggle : public juce::TextButton
+class ParamToggle : public PlainButton
 {
 public:
     ParamToggle (juce::AudioProcessorValueTreeState&, const juce::String& paramID, const juce::String& text);
@@ -197,9 +242,9 @@ public:
     void setState (bool simpleView, int hiddenSettings);
     std::function<void (bool simple)> onChoose;
 
-    struct Half : public juce::Button
+    struct Half : public LeftOnly<juce::Button>
     {
-        explicit Half (bool leftHalf) : juce::Button (leftHalf ? "Simple" : "Full"), isLeft (leftHalf), text (getName()) {}
+        explicit Half (bool leftHalf) : LeftOnly (leftHalf ? "Simple" : "Full"), isLeft (leftHalf), text (getName()) {}
         void paintButton (juce::Graphics&, bool over, bool down) override;
         const bool isLeft;
         juce::String text;
@@ -209,11 +254,22 @@ public:
 };
 
 /** Settings (gear) button. */
-class GearButton : public juce::Button
+class GearButton : public LeftOnly<juce::Button>
 {
 public:
-    GearButton() : juce::Button ("Settings") {}
+    GearButton() : LeftOnly ("Settings") {}
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
+};
+
+/** The list of presets. JUCE's box says nothing when the item that is shown is picked once more, and shows a new name before
+    anybody knows whether it can be loaded: here the owner hears of every choice, and what is shown is up to him. */
+class PresetBox : public juce::ComboBox
+{
+public:
+    void showPopup() override;
+    void mouseDown (const juce::MouseEvent& e) override { if (! otherButton (e.mods)) juce::ComboBox::mouseDown (e); }
+    std::function<void()> onOpen;                             // the list is about to be shown
+    std::function<void (int id)> onChoose;
 };
 
 /** Small in-editor dialog for naming a user preset (no modal windows inside the host). A name that is taken is not
@@ -237,7 +293,7 @@ private:
 
     juce::Label title;
     juce::TextEditor nameEditor;
-    juce::TextButton saveButton, cancelButton;
+    PlainButton saveButton, cancelButton;
     juce::String askedFor;                                    // the taken name the dialog has asked about
     std::function<Result (const juce::String&, bool)> save;
     std::function<void()> cancel;
@@ -248,7 +304,7 @@ class TextLabel : public juce::Component
 {
 public:
     TextLabel (const juce::String& t = {}, float size = 14.5f, bool bold = true, juce::Justification j = juce::Justification::centredLeft)
-        : text (t), fontSize (size), isBold (bold), just (j) { setInterceptsMouseClicks (false, false); }
+        : text (t), fontSize (size), isBold (bold), just (j) {}
     void paint (juce::Graphics&) override;
     void setText (const juce::String& t) { if (t != text) { text = t; repaint(); } }
     void setFontSize (float size, bool bold) { fontSize = size; isBold = bold; repaint(); }

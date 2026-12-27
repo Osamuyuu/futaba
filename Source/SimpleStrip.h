@@ -20,9 +20,9 @@ public:
     int getBand() const noexcept { return shown; }
     std::function<void (int)> onChoose;              // a band was picked here
 
-    struct Chip : public juce::Button
+    struct Chip : public LeftOnly<juce::Button>
     {
-        explicit Chip (int b) : juce::Button (bandLabel (b)), band (b) {}
+        explicit Chip (int b) : LeftOnly (bandLabel (b)), band (b) {}
         void paintButton (juce::Graphics&, bool over, bool down) override;
         const int band;
         bool on = false, chosen = false;
@@ -35,7 +35,7 @@ public:
     };
     Chip& getChip (int band) { return *chips[(size_t) band]; }
     Controls& getControls (int band) { return controls[(size_t) band]; }
-    juce::TextButton onButton;
+    PlainButton onButton;
 
     static constexpr int kHeight = 116;
 
@@ -53,10 +53,10 @@ private:
 };
 
 /** Lit in the title bar while something else than the normal output is heard; a click ends it. */
-class ListenMark : public juce::Button
+class ListenMark : public LeftOnly<juce::Button>
 {
 public:
-    ListenMark() : juce::Button ("Listen") {}
+    ListenMark() : LeftOnly ("Listen") {}
     void setModes (const juce::StringArray& names);
     const juce::String& getShownText() const noexcept { return text; }
     void paintButton (juce::Graphics&, bool over, bool down) override;

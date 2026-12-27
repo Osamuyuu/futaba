@@ -96,11 +96,13 @@ public:
     // Masking detection analyses only while somebody can see it: the editor reports itself here.
     void editorOpened (bool open);
 
-    /** What a band's dynamics are doing now, for the display (message thread): 0 while no audio is coming in, when the
-        engine's last value just stays where it was. displayLive is kept by the editor's timer. */
+    /** What a band's dynamics are doing now, for the display (message thread): 0 while no audio is coming in, while the
+        band is off and while the EQ is bypassed, when the engine's last value just stays where it was. displayLive is kept
+        by the editor's timer. */
     float getShownBandDyn (int band, int stream) const noexcept
     {
-        return displayLive ? engine.bandDynDb[band][stream].load (std::memory_order_relaxed) : 0.0f;
+        const bool working = displayLive && rawBand[band].on->load() > 0.5f && rEqByp->load() < 0.5f;
+        return working ? engine.bandDynDb[band][stream].load (std::memory_order_relaxed) : 0.0f;
     }
     bool displayLive = true;
 

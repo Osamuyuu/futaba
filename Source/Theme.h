@@ -73,11 +73,11 @@ public:
     void setSimple (bool);                 // the Simple view or the Full one
     bool isSimple() const noexcept { return simple; }
 
-    static ThemeId loadSaved();        // Sakura unless Dark was picked
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    void save (const char* what);
     float scale = 1.0f;
     bool simple = true;                // unless Full was picked
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)

@@ -241,57 +241,61 @@ void ThemeManager::setSettingsFileForTesting (const juce::File& f)
     settingsFileOverride() = f;
 }
 
-ThemeId ThemeManager::loadSaved()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return ThemeId::Sakura;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
-}
-
 ThemeManager::ThemeManager()
 {
-    gTheme = (int) loadSaved();
+    // Sakura, 100 % and Simple unless something else was picked
+    gTheme = (int) ThemeId::Sakura;
     const auto file = getSettingsFile();
-    if (file.existsAsFile())
+    if (! file.existsAsFile())
+        return;
+    // (somebody else may be writing it just now)
+    for (int tries = 0; tries < 5; ++tries)
     {
         juce::PropertiesFile props (file, settingsOptions());
-        scale = juce::jlimit (0.75f, 2.0f, (float) props.getDoubleValue ("scale", 1.0));
-        simple = props.getValue ("view") != "full";
+        if (props.isValidFile())
+        {
+            if (props.getValue ("theme") == themeName (ThemeId::Dark))
+                gTheme = (int) ThemeId::Dark;
+            const double s = props.getDoubleValue ("scale", 1.0);
+            scale = std::isfinite (s) && s > 0.0 ? (float) juce::jlimit (0.75, 2.0, s) : 1.0f;
+            simple = props.getValue ("view") != "full";
+            return;
+        }
+        juce::Thread::sleep (10);
     }
+}
+
+// Only what was picked: the others in the file can be from another program with this plug-in open. If the file cannot be read
+// they are written as they are here, so that none is lost.
+void ThemeManager::save (const char* what)
+{
+    juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+    auto wanted = [&] (const char* key) { return ! props.isValidFile() || juce::String (what) == key; };
+    const bool theme = wanted ("theme"), size = wanted ("scale"), view = wanted ("view");
+    if (theme) props.setValue ("theme", themeName (currentTheme()));
+    if (size)  props.setValue ("scale", (double) scale);
+    if (view)  props.setValue ("view", simple ? "simple" : "full");
+    props.saveIfNeeded();
 }
 
 void ThemeManager::setSimple (bool s)
 {
     simple = s;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("view", s ? "simple" : "full");
-        props.saveIfNeeded();
-    }
+    save ("view");
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setScale (float s)
 {
     scale = juce::jlimit (0.75f, 2.0f, s);
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("scale", (double) scale);
-        props.saveIfNeeded();
-    }
+    save ("scale");
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setTheme (ThemeId id)
 {
     gTheme = (int) id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("theme", themeName (id));
-        props.saveIfNeeded();
-    }
+    save ("theme");
     sendSynchronousChangeMessage();
 }
 

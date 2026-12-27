@@ -56,6 +56,8 @@ namespace
         p.sliderThumb = juce::Colours::white;
         p.sliderThumbRim = juce::Colours::transparentBlack;
         p.buttonOn = c (0xff2f6f4a);
+        p.chosen = c (0xff2f6f4a);
+        p.chosenLine = c (0xff58a77b);
         p.buttonOnText = juce::Colours::white;
         p.bypassOn = c (0xffb04343);
         p.listenOn = c (0xffb3322a);
@@ -126,6 +128,8 @@ namespace
         p.sliderThumb = juce::Colours::white;
         p.sliderThumbRim = c (0xffe09ab4);
         p.buttonOn = c (0xfff8c6d6);
+        p.chosen = c (0xfff6b6cc);
+        p.chosenLine = c (0xffd95583);
         p.buttonOnText = c (0xff6a2843);
         p.bypassOn = c (0xffd23a5f);   // clearly deeper than the other "on" buttons: bypass must not go unnoticed
         p.listenOn = c (0xffc22c4a);

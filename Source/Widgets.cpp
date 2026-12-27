@@ -575,13 +575,15 @@ void ViewSwitch::Half::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const auto& p = pal();
     const bool lit = getToggleState();
-    const auto c = buttonFill (lit ? p.buttonOn : p.field, over, down);
-    const auto r = getLocalBounds().toFloat().reduced (0.5f).withTrimmedRight (isLeft ? -0.5f : 0.0f).withTrimmedLeft (isLeft ? 0.0f : -0.5f);
+    const auto c = buttonFill (lit ? p.chosen : p.field, over, down);
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    if (! lit)      // (the outline of the lit half goes all the way round, the other one leaves the middle to it)
+        r = r.withTrimmedRight (isLeft ? -0.5f : 0.0f).withTrimmedLeft (isLeft ? 0.0f : -0.5f);
     juce::Path shape;
     shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 4.0f, 4.0f, isLeft, ! isLeft, isLeft, ! isLeft);
     g.setColour (c);
     g.fillPath (shape);
-    g.setColour (p.line);
+    g.setColour (lit ? p.chosenLine : p.line);
     g.strokePath (shape, juce::PathStrokeType (1.0f));
     g.setColour (readableOn (c, lit ? p.buttonOnText : marked ? p.accentText : p.text));
     g.setFont (uiFont (15.0f, true));

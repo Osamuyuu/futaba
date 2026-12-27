@@ -1630,6 +1630,39 @@ struct ViewTests
         theme()->setTheme (ThemeId::Sakura);
     }
 
+    /** Which half of Simple | Full one is in can be seen at a glance: the outline of the chosen half goes all the way round it. */
+    void theChosenHalf()
+    {
+        say ("the chosen half of Simple | Full:");
+        Window w;
+        for (const bool simple : { true, false })
+            for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
+            {
+                theme()->setSimple (simple);
+                theme()->setTheme (id);
+                w.tick();
+                auto& sw = w.view().viewSwitch;
+                const auto line = pal().chosenLine;
+                auto around = [&] (Component& half)       // how much of the four edges has the colour of the outline
+                {
+                    const auto r = w.ed().getLocalArea (&half, half.getLocalBounds());
+                    const auto img = w.ed().createComponentSnapshot (r, true, 1.0f, SoftwareImageType());
+                    int hit = 0, all = 0;
+                    auto look = [&] (int x, int y) { ++all; hit += img.getPixelAt (x, y).getARGB() == line.getARGB() ? 1 : 0; };
+                    for (int x = 6; x < img.getWidth() - 6; ++x) { look (x, 0); look (x, img.getHeight() - 1); }
+                    for (int y = 6; y < img.getHeight() - 6; ++y) { look (0, y); look (img.getWidth() - 1, y); }
+                    return (float) hit / (float) jmax (1, all);
+                };
+                auto &on = simple ? sw.simple : sw.full, &off = simple ? sw.full : sw.simple;
+                const auto contrast = contrastRatio (line, pal().field);
+                check1 (String (simple ? "Simple, " : "Full, ") + (id == ThemeId::Dark ? "Dark" : "Sakura") + ": " + String (roundToInt (100.0f * around (on))) + " % of its edge, "
+                            + String (roundToInt (100.0f * around (off))) + " % of the other's, " + String (contrast, 2) + ":1 against the other half",
+                        around (on) > 0.99f && around (off) < 0.01f && contrast >= 3.0f);
+            }
+        theme()->setTheme (ThemeId::Sakura);
+        theme()->setSimple (true);
+    }
+
     void numbers()
     {
         say ("the numbers, at 100 %:");
@@ -1913,6 +1946,7 @@ struct ViewTests
         habits();
         numbers();
         underTheMouse();
+        theChosenHalf();
         theFont();
         everySize();
         atRest();

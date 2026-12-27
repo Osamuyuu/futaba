@@ -37,6 +37,7 @@ private:
     FxAudioProcessor& proc;
     bool panPanel = false, collapsed = false, dynRows = false, dynOpen = false;
     juce::Rectangle<int> dynMeter;
+    HintArea dynMeterHint;
 };
 
 /** The strip under the plot: left margin with row names and panel buttons, eight band columns. */
@@ -57,13 +58,17 @@ public:
     std::function<void()> onLayoutChanged;
     std::function<void (int band)> onAssigned;
 
-    static constexpr int kHeaderH = 30, kRowH = 27, kMargin = 104, kMeterH = 18;
+    static constexpr int kHeaderH = 30, kRowH = 27, kMargin = 114, kMeterH = 20;
 
 private:
     void layoutChanged();
+    void nameRows();
 
     FxAudioProcessor& proc;
     std::vector<std::unique_ptr<BandColumn>> columns;
+    struct Row { juce::String name; bool display; };         // display: something to read, not to set
+    std::vector<Row> rows;
+    HintArea rowHints[10];
 };
 
 } // namespace fx

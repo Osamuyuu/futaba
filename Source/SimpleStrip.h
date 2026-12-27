@@ -48,20 +48,24 @@ private:
     std::vector<std::unique_ptr<Chip>> chips;
     std::vector<Controls> controls;
     std::vector<Label> labels;
+    HintArea labelHints[7];
     int shown = 1;
     bool hasGain = true;
 };
 
-/** Lit in the title bar while something else than the normal output is heard; a click ends it. */
+/** Lit above the graph while something else than the normal output is heard; a click ends it. */
 class ListenMark : public LeftOnly<juce::Button>
 {
 public:
     ListenMark() : LeftOnly ("Listen") {}
     void setModes (const juce::StringArray& names);
     const juce::String& getShownText() const noexcept { return text; }
+    int getWantedWidth() const { return juce::roundToInt (textWidth (font(), text + turnsOff())) + 28; }
     void paintButton (juce::Graphics&, bool over, bool down) override;
 
 private:
+    static juce::Font font() { return uiFont (15.0f, true); }
+    static juce::String turnsOff();                  // " — a click turns it off"
     juce::String text;
 };
 

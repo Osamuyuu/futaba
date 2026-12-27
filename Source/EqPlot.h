@@ -34,6 +34,7 @@ public:
     /** The Simple view: larger handles and numbers, no analyzer scale, masking or curve groups; the range follows the
         handles by itself. */
     void setSimple (bool);
+    void setRoomAbove (int px) { if (px != roomAbove) { roomAbove = px; layoutChildren(); repaint(); } }      // Simple: for the listening mark
     /** The band whose settings the Simple view shows: the one last clicked here, or picked under the graph. */
     int getChosen() const noexcept { return chosen; }
     void choose (int band);
@@ -129,9 +130,9 @@ private:
     float neededRange();                              // dB, to show every handle and every curve
     static bool isFineOn (Part, const juce::ModifierKeys&) noexcept;
     static bool isQDrag (Part, const juce::ModifierKeys&) noexcept;
-    float handleR() const noexcept   { return simple ? 13.0f : 10.0f; }
-    float rangeR() const noexcept    { return simple ? 8.0f : 6.5f; }
-    float tabOffset() const noexcept { return simple ? 24.0f : 16.0f; }
+    float handleR() const noexcept   { return simple ? 14.0f : 11.5f; }
+    float rangeR() const noexcept    { return simple ? 8.5f : 7.0f; }
+    float tabOffset() const noexcept { return simple ? 25.0f : 18.0f; }
     float analyzerY (float dbfs) const;
 
     FxAudioProcessor& proc;
@@ -145,6 +146,7 @@ private:
     juce::RangedAudioParameter* pAn[6] {};
 
     bool simple = false;
+    int roomAbove = 0;
     int chosen = 2;                                   // (a Peak)
     float simpleRange = 12.0f;                        // +- dB of the Simple view's graph
 

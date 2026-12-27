@@ -5,8 +5,9 @@ namespace fx
 
 namespace
 {
+    constexpr float kTableEm = 13.0f;         // the values: two of them side by side in a column
     const juce::StringArray kTypeShort { "Lo Shelf|LoSh", "Peak", "Notch", "Hi Shelf|HiSh", "Tilt", "Bandpass|BPass|BP" };
-    const juce::StringArray kSlopeShort { "6 dB", "12 dB", "24 dB", "36 dB", "48 dB" };
+    const juce::StringArray kSlopeShort { "6 dB", "12 dB|12", "24 dB|24", "36 dB|36", "48 dB|48" };
     const juce::StringArray kPanShort { "Pan L/R", "Width M/S", "Left", "Right", "Mid", "Side" };
 
     juce::Colour triColour (int tri)
@@ -95,28 +96,35 @@ BandColumn::BandColumn (FxAudioProcessor& pr, int b)
         for (auto* pf : { gain.get(), range.get(), thresh.get(), ratio.get(), attack.get(), release.get() })
             pf->setCompact (true);
         gain->describe (ko (u8"Gain (−30…+30 dB)"));
-        range->describe (ko (u8"Range — 다이내믹 한도: +확장 / −압축, 움직이면 켜짐"));
-        thresh->describe (ko (u8"Thresh — 이 레벨 위에서 작동 (−90…0 dB)"));
-        ratio->describe (ko (u8"Ratio — 1:1…20:1 (2:1 = Thresh 위를 절반으로 / 두 배로)"));
-        attack->describe (ko (u8"Attack — 0.5…500 ms (맨 아래로 내리면 Auto)"));
-        release->describe (ko (u8"Release — 5 ms…5 s (맨 아래로 내리면 Auto)"));
+        range->describe (ko (u8"Range — 다이내믹 한도 (+확장 / −압축)"));
+        thresh->describe (ko (u8"Thresh — 이 위에서 작동 (−90…0 dB)"));
+        ratio->describe (ko (u8"Ratio — 1:1…20:1 (2:1 = 절반 / 두 배)"));
+        attack->describe (ko (u8"Attack — 0.5…500 ms (맨 아래 = Auto)"));
+        release->describe (ko (u8"Release — 5 ms…5 s (맨 아래 = Auto)"));
     }
     else
     {
         freqPair = std::make_unique<PairField> (s, id ("freq"), id ("freq2"));
         freqPair->setCompact (true);
-        freqPair->describe (ko (u8"Cutoff — Transient와 Tonal의 컷오프를 따로"));
+        freqPair->describe (ko (u8"Cutoff — Transient·Tonal을 따로"));
         addAndMakeVisible (*freqPair);
     }
     q.setCompact (true);
     pan.setCompact (true);
-    q.describe (ko (u8"Q (0.1…20) — 클수록 좁게. Shelf·HP·LP는 1.0이 기본 모양"));
-    pan.describe (ko (u8"Pan / Width — 효과를 좌우로 (L: 왼쪽·Mid  R: 오른쪽·Side)"));
+    q.describe (ko (u8"Q — 클수록 좁게 (Shelf·HP·LP: 1.0 기본)"));
+    pan.describe (ko (u8"Pan / Width — L: 왼쪽·Mid  R: 오른쪽·Side"));
     addAndMakeVisible (q);
     addChildComponent (pan);
     setHint (panMode, ko (u8"Pan Mode — Pan (L/R): 효과를 좌우로 / Width (M/S): 가운데·양옆으로 / Left·Right·Mid·Side: 그 채널에만"));
     panMode.onUserChange = [this] { if (onAssigned) onAssigned(); };
     addChildComponent (panMode);
+    for (auto* c : { &slopeButton, &panMode, typeButton.get(), notchSource.get(), keyButton.get(), widthButton.get() })
+        if (c != nullptr) c->setValueFont (kTableEm, false);
+    if (freqField != nullptr) freqField->setFontHeight (kTableEm);
+    for (auto* pf : { &q, &pan, freqPair.get(), gain.get(), range.get(), thresh.get(), ratio.get(), attack.get(), release.get() })
+        if (pf != nullptr) pf->setFontHeight (kTableEm);
+    setHint (dynMeterHint, ko (u8"Gain Change — 다이내믹스가 지금 움직인 양: 왼쪽 막대 Transient, 오른쪽 막대 Tonal (가운데 = 0, 끝 = ±30 dB)"));
+    addChildComponent (dynMeterHint);
 }
 
 juce::PopupMenu BandColumn::createSoloMenu() const
@@ -224,6 +232,7 @@ void BandColumn::refresh()
         freqPair->setVisible (rowsVisible && ! panPanel);
         freqPair->setDimmed (! on);
     }
+    dynMeterHint.setVisible (rowsVisible && dynRows && dynOpen && numbered);
     if (dynRows && dynOpen)
         repaint (dynMeter);
 }
@@ -290,10 +299,11 @@ void BandColumn::resized()
         attack->setBounds (row());
         release->setBounds (row());
         auto kr = row();
-        keyButton->setBounds (kr.removeFromLeft (kr.getWidth() * 3 / 5));
+        keyButton->setBounds (kr.removeFromLeft (kr.getWidth() * 57 / 100));
         kr.removeFromLeft (2);
         widthButton->setBounds (kr);
-        dynMeter = r.removeFromTop (BandEditor::kMeterH).reduced (0, 3);
+        dynMeter = r.removeFromTop (BandEditor::kMeterH).reduced (0, 4);
+        dynMeterHint.setBounds (dynMeter);
     }
 }
 
@@ -348,6 +358,8 @@ BandEditor::BandEditor (FxAudioProcessor& p) : proc (p)
     setHint (collapseButton, ko (u8"밴드 에디터 접기/펴기 — 접으면 그래프가 커집니다"));
     for (auto* b : { &eqButton, &panButton, &resetButton, &dynCloseButton, &collapseButton })
         addAndMakeVisible (*b);
+    for (auto& a : rowHints)
+        addChildComponent (a);
 }
 
 int BandEditor::getWantedHeight() const
@@ -401,7 +413,53 @@ void BandEditor::refresh()
     panButton.setColour (juce::TextButton::buttonColourId, pan ? p.buttonOn : p.field);
     panButton.setEnabled (proc.isStereo());
     dynCloseButton.setEnabled ((proc.uiDynOpen & 0x7e) != 0);
+    nameRows();
     collapseButton.setButtonText (juce::String::fromUTF8 (proc.uiCollapsed ? u8"▲" : u8"▼"));
+}
+
+// The names left of the columns, and what each of them says when the mouse is on it.
+void BandEditor::nameRows()
+{
+    const bool pan = proc.uiPanel == 1 && proc.isStereo(), dyn = ! pan && (proc.uiDynOpen & 0x7e) != 0;
+    rows.clear();
+    if (! proc.uiCollapsed)
+    {
+        int y = kHeaderH + kRowH;
+        auto row = [&] (const char* name, const juce::String& hint, int height = kRowH)
+        {
+            auto& area = rowHints[rows.size()];
+            area.setBounds (4, y, kMargin - 12, height);
+            setHint (area, hint);
+            rows.push_back ({ name, height != kRowH });
+            y += height;
+        };
+        auto& c = *columns[1];
+        auto hintOf = [] (const juce::Component& x) { return x.getProperties()["hint"].toString(); };
+        if (pan)
+        {
+            row ("MODE", hintOf (c.panMode));
+            row ("PAN / WIDTH", c.pan.getDescription());
+        }
+        else
+        {
+            row ("FREQ", hintOf (*c.freqField));
+            row ("GAIN", c.gain->getDescription());
+            row ("RANGE", c.range->getDescription());
+            row ("Q", c.q.getDescription());
+        }
+        if (dyn)
+        {
+            y += 4;
+            row ("THRESH", c.thresh->getDescription());
+            row ("RATIO", c.ratio->getDescription());
+            row ("ATTACK", c.attack->getDescription());
+            row ("RELEASE", c.release->getDescription());
+            row ("KEY / WIDTH", ko (u8"Key — 무엇을 듣고 움직일지(Split / All / External)   Width — 그 소리의 이 밴드 대역만(Band) 또는 전부(Full)"));
+            row ("GAIN CHANGE", ko (u8"Gain Change — 다이내믹스가 지금 움직인 양: 왼쪽 막대 Transient, 오른쪽 막대 Tonal (가운데 = 0, 끝 = ±30 dB)"), kMeterH);
+        }
+    }
+    for (size_t i = 0; i < 10; ++i)
+        rowHints[i].setVisible (i < rows.size());
 }
 
 void BandEditor::resized()
@@ -420,7 +478,7 @@ void BandEditor::resized()
     if (rowsShown)
     {
         auto r2 = margin.removeFromTop (kRowH).reduced (0, 2);
-        resetButton.setBounds (r2.removeFromLeft (46));
+        resetButton.setBounds (r2.removeFromLeft (50));
         r2.removeFromLeft (2);
         dynCloseButton.setBounds (r2);
     }
@@ -436,31 +494,11 @@ void BandEditor::paint (juce::Graphics& g)
     g.setColour (p.line);
     g.drawHorizontalLine (0, 0.0f, (float) getWidth());
     g.drawVerticalLine (kMargin - 1, 4.0f, (float) getHeight() - 4.0f);
-    if (proc.uiCollapsed)
-        return;
-
-    // row names
-    g.setFont (uiFont (14.5f, true));
     g.setColour (p.textDim);
-    const bool pan = proc.uiPanel == 1 && proc.isStereo();
-    juce::StringArray names;
-    if (pan) names = { "MODE", "PAN / WIDTH" };
-    else     names = { "FREQ", "GAIN", "RANGE", "Q" };
-    int y = kHeaderH + kRowH;
-    for (auto& n : names)
+    for (size_t i = 0; i < rows.size(); ++i)
     {
-        drawLine (g, n, juce::Rectangle<int> (4, y, kMargin - 12, kRowH), juce::Justification::centredRight);
-        y += kRowH;
-    }
-    if (! pan && (proc.uiDynOpen & 0x7e) != 0)
-    {
-        y += 4;
-        for (auto* n : { "THRESH", "RATIO", "ATTACK", "RELEASE", "KEY / WIDTH" })
-        {
-            drawLine (g, n, juce::Rectangle<int> (4, y, kMargin - 12, kRowH), juce::Justification::centredRight);
-            y += kRowH;
-        }
-        drawLine (g, "GAIN CHANGE", juce::Rectangle<int> (4, y - 1, kMargin - 12, kMeterH), juce::Justification::centredRight);
+        g.setFont (uiFont (rows[i].display ? 12.5f : kTextEm, true));
+        drawLine (g, rows[i].name, rowHints[i].getBounds(), juce::Justification::centredRight);
     }
 }
 

@@ -15,10 +15,10 @@ namespace
 
 EqPlot::EqPlot (FxAudioProcessor& p)
     : proc (p),
-      maskTitle ("MASKING", 14.5f, true),
-      sensLabel ("Sensitivity", 14.5f, false, juce::Justification::centredRight),
-      refLabel ("Reference", 14.5f, false, juce::Justification::centredRight),
-      nameLabel (ko (u8"이 트랙 이름"), 14.5f, false, juce::Justification::centredRight),
+      maskTitle ("MASKING", kTextEm, true),
+      sensLabel ("Sensitivity", kTextEm, false, juce::Justification::centredRight),
+      refLabel ("Reference", kTextEm, false, juce::Justification::centredRight),
+      nameLabel (ko (u8"이 트랙 이름"), kTextEm, false, juce::Justification::centredRight),
       maskType (p.apvts, pid::maskType),
       maskSens (p.apvts, pid::maskSens)
 {
@@ -61,15 +61,21 @@ EqPlot::EqPlot (FxAudioProcessor& p)
     };
     maskDir.onClick = [this] { setPlainGesture (pMaskDir, pMaskDir->getValue() > 0.5f ? 0.0f : 1.0f); };
     nameEdit.setEditable (true, true, false);
-    nameEdit.setFont (uiFont (14.5f));
+    nameEdit.setFont (uiFont (kTextEm));
     nameEdit.setJustificationType (juce::Justification::centredLeft);
     nameEdit.setMinimumHorizontalScale (1.0f);
     nameEdit.onTextChange = [this] { proc.setInstanceName (nameEdit.getText()); };
 
-    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금 / Histogram: 최근 몇 초 평균 / Both: 둘 다. 붉을수록 심함, 옅은 회보라 = EQ로 없앤 부분"));
+    setHint (maskType, ko (u8"Analysis Type — Realtime: 지금   Histogram: 최근 몇 초 평균   Both: 둘 다.  붉을수록 심함, 회보라 = EQ로 없앤 부분"));
     setHint (maskSens, ko (u8"Sensitivity — 낮추면 심하게 가려지는 곳만, 높이면 약한 마스킹까지 표시"));
     setHint (maskDir, ko (u8"방향 — 이 트랙이 Reference를 가리는 곳 ↔ Reference가 이 트랙을 가리는 곳"));
     setHint (nameEdit, ko (u8"다른 트랙의 Reference 목록에 보일 이 트랙의 이름 (클릭해서 변경). DAW가 트랙 이름을 알려주면 그대로 씁니다"));
+
+    setHint (maskTitle, ko (u8"Masking — 다른 트랙과 서로 가리는 대역을 색으로 표시합니다. 소리는 바뀌지 않습니다"));
+    copyHint (sensLabel, maskSens);
+    setHint (refLabel, ko (u8"Reference — 비교할 트랙. 그 트랙에도 이 플러그인을 꽂으면 목록에 나옵니다"));
+    copyHint (nameLabel, nameEdit);
+    setHint (maskFull, ko (u8"Futaba를 덜 쓰는 트랙에서 빼고 이 창을 다시 열면 됩니다"));
 
     // curve group selector
     for (int i = 0; i < 6; ++i)
@@ -229,10 +235,10 @@ void EqPlot::layoutChildren()
     auto r = getLocalBounds();
     if (mask)
     {
-        auto strip = r.removeFromTop (32);
+        auto strip = r.removeFromTop (34);
         maskStrip.setBounds (strip);
         auto s = maskStrip.getLocalBounds().reduced (8, 4);
-        maskTitle.setBounds (s.removeFromLeft (72));
+        maskTitle.setBounds (s.removeFromLeft (78));
         // more instances than masking detection has places for: say so instead of showing controls that do nothing
         const bool full = proc.getSlotIndex() < 0;
         maskFull.setBounds (s);
@@ -240,33 +246,33 @@ void EqPlot::layoutChildren()
         for (auto* c : std::initializer_list<juce::Component*> { &maskType, &sensLabel, &maskSens, &refLabel, &maskRef, &maskDir })
             c->setVisible (! full);
         maskType.setBounds (s.removeFromLeft (104));
-        sensLabel.setBounds (s.removeFromLeft (78));
+        sensLabel.setBounds (s.removeFromLeft (86));
         s.removeFromLeft (5);
         maskSens.setBounds (s.removeFromLeft (56));
-        refLabel.setBounds (s.removeFromLeft (76));
+        refLabel.setBounds (s.removeFromLeft (80));
         s.removeFromLeft (5);
-        maskRef.setBounds (s.removeFromLeft (juce::jlimit (110, 190, s.getWidth() - 420)));
+        maskRef.setBounds (s.removeFromLeft (juce::jlimit (110, 210, s.getWidth() - 440)));
         s.removeFromLeft (8);
-        maskDir.setBounds (s.removeFromLeft (156));
-        const int nw = full ? 0 : juce::jlimit (0, 170, s.getWidth() - 96);
+        maskDir.setBounds (s.removeFromLeft (162));
+        const int nw = full ? 0 : juce::jlimit (0, 180, s.getWidth() - 100);
         nameEdit.setBounds (s.removeFromRight (nw));
         s.removeFromRight (5);
-        nameLabel.setBounds (s.removeFromRight (juce::jmin (88, s.getWidth())));
+        nameLabel.setBounds (s.removeFromRight (juce::jmin (92, s.getWidth())));
         nameLabel.setVisible (nw > 60);
         nameEdit.setVisible (nw > 60);
     }
     maskStrip.setVisible (mask);
-    graph = simple ? r.toFloat().withTrimmedLeft (44.0f).withTrimmedRight (14.0f).withTrimmedTop (10.0f).withTrimmedBottom (26.0f)
-                   : r.toFloat().withTrimmedLeft (38.0f).withTrimmedRight (40.0f).withTrimmedTop (8.0f).withTrimmedBottom (20.0f);
+    graph = simple ? r.toFloat().withTrimmedLeft (44.0f).withTrimmedRight (14.0f).withTrimmedTop (10.0f + (float) roomAbove).withTrimmedBottom (26.0f)
+                   : r.toFloat().withTrimmedLeft (38.0f).withTrimmedRight (40.0f).withTrimmedTop (8.0f).withTrimmedBottom (22.0f);
 
     const bool groups = ! simple && anyAssigned();
     groupBar.setVisible (groups);
     if (groups)
     {
-        const int bw = 62, gap = 3;
-        groupBar.setBounds ((int) graph.getX() + 6, (int) graph.getBottom() - 28, 6 * bw + 5 * gap, 22);
+        const int bw = 70, gap = 3, bh = 25;
+        groupBar.setBounds ((int) graph.getX() + 6, (int) graph.getBottom() - 31, 6 * bw + 5 * gap, bh);
         for (int i = 0; i < 6; ++i)
-            groupButtons[i].setBounds (i * (bw + gap), 0, bw, 22);
+            groupButtons[i].setBounds (i * (bw + gap), 0, bw, bh);
     }
     nPts = 0;      // the curves are rebuilt for the new width
 }
@@ -689,8 +695,7 @@ void EqPlot::drawGrid (juce::Graphics& g)
     const auto& p = pal();
     g.setColour (p.bg);
     g.fillRect (getLocalBounds());
-    const float size = simple ? 17.0f : 14.0f;
-    g.setFont (uiFont (size));
+    g.setFont (uiFont (simple ? 13.0f : 12.5f));
 
     const float freqs[] = { 20, 30, 40, 50, 60, 80, 100, 200, 300, 400, 500, 600, 800, 1000, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 20000 };
     for (float f : freqs)
@@ -703,7 +708,7 @@ void EqPlot::drawGrid (juce::Graphics& g)
         {
             g.setColour (p.textDim);
             const juce::String t = f >= 1000 ? juce::String (juce::roundToInt (f / 1000)) + "k" : juce::String (juce::roundToInt (f));
-            drawLine (g, t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 2.0f, 40.0f, size + 4.0f), juce::Justification::centred);
+            drawLine (g, t, juce::Rectangle<float> (x - 20.0f, graph.getBottom() + 3.0f, 40.0f, 18.0f), juce::Justification::centred);
         }
     }
     const float range = rangeDb(), step = range / 3.0f;
@@ -775,7 +780,7 @@ void EqPlot::drawNote (juce::Graphics& g, const juce::String& text, float y, flo
 {
     const auto& p = pal();
     g.setFont (uiFont (size, true));
-    const auto box = graph.withHeight (size * 1.8f).withY (y).withSizeKeepingCentre (textWidth (g.getCurrentFont(), text) + size * 1.6f, size * 1.8f);
+    const auto box = graph.withHeight (size * 2.2f).withY (y).withSizeKeepingCentre (textWidth (g.getCurrentFont(), text) + size * 2.0f, size * 2.2f);
     g.setColour (p.readoutBg.withAlpha (1.0f));
     g.fillRoundedRectangle (box, 4.0f);
     g.setColour (p.line);
@@ -1058,7 +1063,10 @@ juce::Point<float> EqPlot::handlePos (int band, int s) const
     const auto& r = refs[band];
     // at the edge the whole handle stays in sight, its number too
     const auto room = graph.reduced (handleR() + (simple ? 6.0f : 2.0f));
-    return room.getConstrainedPoint ({ xForFreq (plainValue (r.freq[s])), yForGain (r.gain (s)) });
+    auto pt = room.getConstrainedPoint ({ xForFreq (plainValue (r.freq[s])), yForGain (r.gain (s)) });
+    if (groupBar.isVisible() && pt.x < (float) groupBar.getRight() + handleR())      // nor does it hide behind those buttons
+        pt.y = juce::jmin (pt.y, (float) groupBar.getY() - handleR() - 2.0f);
+    return pt;
 }
 
 juce::Point<float> EqPlot::tabPos (int band, int s) const
@@ -1086,7 +1094,7 @@ void EqPlot::drawHandles (juce::Graphics& g)
     const auto& p = pal();
     const int sel = proc.uiCurveGroup;
     const bool selecting = groupBar.isVisible() && sel != 5;
-    g.setFont (uiFont (simple ? 18.0f : 14.0f, true));
+    g.setFont (uiFont (simple ? 14.0f : 12.5f, true));
     const float handle = handleR(), k = handle / 10.0f;
 
     auto circle = [&] (juce::Point<float> c, float rad, juce::Colour fill, const juce::String& label, bool hot, bool ring)
@@ -1189,7 +1197,9 @@ void EqPlot::drawHandles (juce::Graphics& g)
         {
             g.setColour (p.textDim.withAlpha (0.5f * alpha));
             g.drawLine (hT.x, hT.y, hN.x, hN.y, 1.0f);
-            circle (hN, handle, p.tonal.withMultipliedAlpha (alpha), label, hot && hoverPart == PartN, ring);
+            // (close together the one in front would cut the other one's number in half)
+            const bool apart = hN.getDistanceFrom (hT) > handle + (ring ? 7.0f : 2.0f) + (isNumbered (b) ? 6.0f : 10.0f);
+            circle (hN, handle, p.tonal.withMultipliedAlpha (alpha), apart ? label : juce::String(), hot && hoverPart == PartN, ring);
             circle (hT, handle, p.transient.withMultipliedAlpha (alpha), label, hot && hoverPart == PartT, ring);
         }
         else
@@ -1220,9 +1230,9 @@ void EqPlot::drawHandles (juce::Graphics& g)
         t << "   Q " << juce::String (plainValue (r.q[0]), 2);
         if (std::abs (plainValue (r.q[0]) - plainValue (r.q[1])) > 0.005f)
             t << " / " << juce::String (plainValue (r.q[1]), 2);
-        g.setFont (uiFont (simple ? 18.0f : 15.0f, true));
+        g.setFont (uiFont (simple ? 15.0f : kTextEm, true));
         const float w = textWidth (g.getCurrentFont(), t) + 18.0f;
-        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, simple ? 28.0f : 24.0f);
+        juce::Rectangle<float> box (graph.getRight() - w - 6.0f, graph.getY() + 6.0f, w, simple ? 30.0f : 26.0f);
         const auto keepOff = box.expanded (2.0f * handle);
         if (keepOff.contains (handlePos (rb, kT)) || keepOff.contains (handlePos (rb, kN)))
             box.setX (graph.getX() + 6.0f);                // not over what is in hand
@@ -1248,9 +1258,9 @@ void EqPlot::paint (juce::Graphics& g)
         drawCurves (g);
         drawHandles (g);
         if (maskNote.isNotEmpty())
-            drawNote (g, maskNote, graph.getY() + 6.0f, 15.0f);
+            drawNote (g, maskNote, graph.getY() + 6.0f, kTextEm);
         if (simple && std::none_of (std::begin (refs), std::end (refs), [] (const BandRefs& r) { return r.isOn(); }))
-            drawNote (g, ko (u8"그래프를 클릭하면 그 자리에 밴드가 생깁니다"), graph.getY() + graph.getHeight() * 0.22f, 21.0f);
+            drawNote (g, ko (u8"그래프를 클릭하면 그 자리에 밴드가 생깁니다"), graph.getY() + graph.getHeight() * 0.22f, 16.0f);
     }
     if (maskShown())
     {
@@ -1742,7 +1752,7 @@ juce::String EqPlot::getHint() const
     switch (hoverPart)
     {
         case PartBoth:
-            return ko (u8"밴드 핸들 — 드래그: 주파수·게인   휠·Shift+드래그: Q   Ctrl: 정밀   Alt+클릭: 끄기   Ctrl+Alt+드래그: 솔로   우클릭: 메뉴(맞바꾸기 등)");
+            return ko (u8"밴드 — 드래그: 주파수·게인  휠: Q  Ctrl: 정밀  Alt+클릭: 끄기  Ctrl+Alt+드래그: 솔로  우클릭: 메뉴 (맞바꾸기 등)");
         case PartTabT:
             return ko (u8"초록 탭 — 끌면 Transient만 따로 조절(핸들이 둘로 나뉨)");
         case PartTabN:
@@ -1758,7 +1768,7 @@ juce::String EqPlot::getHint() const
             return ko (u8"밴드 영역 — 드래그: Transient·Tonal을 간격 그대로 함께 이동   Shift/휠: Q   Alt+클릭: 끄기   우클릭: 메뉴");
         case PartNone:
         default:
-            return ko (u8"빈 곳 클릭: 그 주파수에 밴드 켜기   초록 = Transient   파랑 = Tonal   둘이 같으면 한 색   핸들 우클릭: 다이내믹스·타입");
+            return ko (u8"빈 곳 클릭: 그 자리에 밴드 켜기   초록 = Transient   파랑 = Tonal   같으면 한 색   핸들 우클릭: 다이내믹스·타입");
     }
 }
 

@@ -3,6 +3,29 @@
 namespace fx
 {
 
+juce::FontOptions centredOnCapitals (const juce::FontOptions& options)
+{
+    const juce::Font f (options.withPointHeight (100.0f));
+    juce::GlyphArrangement letter;
+    letter.addLineOfText (f, "H", 0.0f, 0.0f);
+    juce::Path outline;
+    letter.createPath (outline);
+    const float capital = -outline.getBounds().getY() / 100.0f, line = (f.getAscentInPoints() + f.getDescentInPoints()) / 100.0f;
+    return options.withAscentOverride (0.5f * (line + capital)).withDescentOverride (0.5f * (line - capital));
+}
+
+juce::Font uiFont (float em, bool bold)
+{
+    auto options = [] (bool b) { return juce::FontOptions (uiTypefaceName(), kTextEm, b ? juce::Font::bold : juce::Font::plain); };
+   #if JUCE_MAC
+    // Apple SD Gothic Neo keeps its capitals and digits above the middle of the line: in buttons and boxes they sat too high
+    static const juce::FontOptions centred[] { centredOnCapitals (options (false)), centredOnCapitals (options (true)) };
+    return juce::Font (centred[bold ? 1 : 0].withPointHeight (em));
+   #else
+    return juce::Font (options (bold).withPointHeight (em));
+   #endif
+}
+
 void drawLine (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> area, juce::Justification j)
 {
     const auto font = g.getCurrentFont();
@@ -200,10 +223,10 @@ void FxLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& labe
     label.setMinimumHorizontalScale (1.0f);
 }
 
-juce::Font FxLookAndFeel::getTextButtonFont (juce::TextButton& b, int h) { return uiFont (fontHeightOf (b, juce::jmin (15.0f, (float) h * 0.66f)), true); }
-juce::Font FxLookAndFeel::getComboBoxFont (juce::ComboBox& b) { return uiFont (fontHeightOf (b, 15.0f)); }
-juce::Font FxLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
-juce::Font FxLookAndFeel::getPopupMenuFont() { return uiFont (15.5f); }
+juce::Font FxLookAndFeel::getTextButtonFont (juce::TextButton& b, int) { return uiFont (fontHeightOf (b, kTextEm), true); }
+juce::Font FxLookAndFeel::getComboBoxFont (juce::ComboBox& b) { return uiFont (fontHeightOf (b, kTextEm)); }
+juce::Font FxLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeightInPoints(), l.getFont().isBold()); }
+juce::Font FxLookAndFeel::getPopupMenuFont() { return uiFont (kTextEm); }
 
 void FxLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
 {

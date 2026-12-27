@@ -5,7 +5,7 @@ namespace fx
 
 namespace
 {
-    constexpr float kValueSize = 27.0f, kNameSize = 21.0f, kCaptionSize = 17.5f;
+    constexpr float kValueSize = 20.0f, kNameSize = 18.0f, kCaptionSize = 15.0f;      // em px
 }
 
 SimpleStrip::SimpleStrip (FxAudioProcessor& p) : proc (p)
@@ -57,10 +57,10 @@ SimpleStrip::SimpleStrip (FxAudioProcessor& p) : proc (p)
         setHint (*c.q, numbered ? ko (u8"Q — 건드릴 폭: 클수록 좁게, 작을수록 넓게   드래그·휠: 조절   더블클릭: 입력   Alt+클릭: 기본값")
                                 : ko (u8"Q — 꺾이는 곳의 모양: 1.0이 기본, 클수록 뾰족하게   드래그·휠: 조절   더블클릭: 입력"));
 
-        c.shape->setValueFont (23.0f, true);
+        c.shape->setValueFont (kValueSize, true);
         c.freq->setFontHeight (kValueSize);
         c.q->setFontHeight (kValueSize);
-        c.streams->setFontHeight (numbered ? kValueSize : 24.0f);
+        c.streams->setFontHeight (kValueSize);
         c.streams->setGripWidth (22);
 
         // whoever moves a value of a band that is off wants to hear it: the band goes on (not by a reset)
@@ -78,7 +78,9 @@ SimpleStrip::SimpleStrip (FxAudioProcessor& p) : proc (p)
         for (auto* x : std::initializer_list<juce::Component*> { c.shape.get(), c.freq.get(), c.q.get(), c.streams.get() })
             addChildComponent (*x);
     }
-    setFontHeight (onButton, 22.0f);
+    for (auto& a : labelHints)
+        addAndMakeVisible (a);
+    setFontHeight (onButton, kValueSize);
     onButton.onClick = [this] { toggle (shown); };
     setHint (onButton, ko (u8"On / Off — 고른 밴드를 켜고 끕니다 (꺼도 값은 남습니다)"));
     addAndMakeVisible (onButton);
@@ -141,18 +143,21 @@ void SimpleStrip::resized()
     const float grow = juce::jlimit (0.0f, 1.0f, (float) (w - 1092) / 300.0f);
     auto wide = [grow] (int from, int to) { return from + juce::roundToInt (grow * (float) (to - from)); };
 
-    const int chip = wide (40, 48), chipGap = wide (5, 7);
-    const int shapeW = wide (116, 150), freqW = wide (126, 160), streamsW = wide (250, 320), qW = wide (104, 130), onW = wide (82, 110);
+    const int chip = wide (38, 48), chipGap = wide (5, 7);
+    const int shapeW = wide (128, 156), freqW = wide (126, 160), streamsW = wide (252, 320), qW = wide (116, 134), onW = wide (80, 110);
     const int used = 8 * chip + 7 * chipGap + shapeW + freqW + streamsW + qW + onW;
     const int gap = (w - used) / 5;
 
     labels.clear();
-    auto label = [this, boxH] (juce::Rectangle<int> box, const juce::String& name, const juce::String& caption, int tint = 0)
+    auto label = [this] (juce::Rectangle<int> box, const juce::String& name, const juce::String& caption, const juce::Component& about, int tint = 0)
     {
-        labels.push_back ({ box.translated (0, boxH + 3).withHeight (48), name, caption, tint });
+        auto& hint = labelHints[labels.size()];
+        labels.push_back ({ box.translated (0, box.getHeight() + 4).withHeight (47), name, caption, tint });
+        hint.setBounds (labels.back().area);
+        copyHint (hint, about);
     };
     auto chipArea = boxes.removeFromLeft (8 * chip + 7 * chipGap);
-    label (chipArea, "Band", ko (u8"밴드 고르기 (한 번 더 누르면 켜고 끔)"));
+    label (chipArea, "Band", ko (u8"밴드 고르기 (한 번 더 누르면 켜고 끔)"), *chips[(size_t) shown]);
     for (auto& ch : chips)
     {
         ch->setBounds (chipArea.removeFromLeft (chip));
@@ -164,24 +169,24 @@ void SimpleStrip::resized()
     boxes.removeFromLeft (gap);
     auto a = boxes.removeFromLeft (shapeW);
     c.shape->setBounds (a);
-    label (a, numbered ? "Type" : "Slope", numbered ? ko (u8"모양") : ko (u8"기울기"));
+    label (a, numbered ? "Type" : "Slope", numbered ? ko (u8"모양") : ko (u8"기울기"), *c.shape);
     boxes.removeFromLeft (gap);
     a = boxes.removeFromLeft (freqW);
     c.freq->setBounds (a);
-    label (a, "Freq", numbered ? ko (u8"건드릴 주파수") : ko (u8"둘 다 함께"));
+    label (a, "Freq", numbered ? ko (u8"건드릴 주파수") : ko (u8"둘 다 함께"), *c.freq);
     boxes.removeFromLeft (gap);
     a = boxes.removeFromLeft (streamsW);
     c.streams->setBounds (a);
     const auto cut = hp ? ko (u8"이 아래를 깎음") : ko (u8"이 위를 깎음"), none = ko (u8"이 모양엔 없음");
-    label (c.streams->t.getBounds() + a.getPosition(), "Transient", ! numbered ? cut : hasGain ? ko (u8"순간적인 소리") : none, 1);
-    label (c.streams->n.getBounds() + a.getPosition(), "Tonal", ! numbered ? cut : hasGain ? ko (u8"지속되는 소리") : none, 2);
+    label (c.streams->t.getBounds() + a.getPosition(), "Transient", ! numbered ? cut : hasGain ? ko (u8"순간적인 소리") : none, c.streams->t, 1);
+    label (c.streams->n.getBounds() + a.getPosition(), "Tonal", ! numbered ? cut : hasGain ? ko (u8"지속되는 소리") : none, c.streams->n, 2);
     boxes.removeFromLeft (gap);
     a = boxes.removeFromLeft (qW);
     c.q->setBounds (a);
-    label (a, "Q", numbered ? ko (u8"폭 (클수록 좁게)") : ko (u8"꺾이는 모양"));
+    label (a, "Q", numbered ? ko (u8"폭 (클수록 좁게)") : ko (u8"꺾이는 모양"), *c.q);
     a = boxes.removeFromRight (onW);
     onButton.setBounds (a);
-    label (a, "On / Off", ko (u8"켜고 끄기"));
+    label (a, "On / Off", ko (u8"켜고 끄기"), onButton);
     repaint();
 }
 
@@ -199,7 +204,7 @@ void SimpleStrip::paint (juce::Graphics& g)
         drawLine (g, l.name, area.removeFromTop (25), juce::Justification::centred);
         g.setFont (uiFont (kCaptionSize));
         g.setColour (p.textDim);
-        drawLine (g, l.caption, area.removeFromTop (22), juce::Justification::centred);
+        drawLine (g, l.caption, area.removeFromTop (21), juce::Justification::centred);
     }
 }
 
@@ -213,17 +218,17 @@ void SimpleStrip::Chip::paintButton (juce::Graphics& g, bool over, bool down)
     g.setColour (chosen ? p.title : p.line);
     g.drawRoundedRectangle (r, 5.0f, chosen ? 3.0f : 1.0f);
     g.setColour (readableOn (c, on ? p.buttonOnText : p.textDim));
-    g.setFont (uiFont (23.0f, true));
+    g.setFont (uiFont (kNameSize, true));
     drawLine (g, getName(), getLocalBounds(), juce::Justification::centred);
 }
 
 //==============================================================================
+juce::String ListenMark::turnsOff() { return ko (u8" — 누르면 끕니다"); }
+
 void ListenMark::setModes (const juce::StringArray& names)
 {
-    // "LISTEN: DELTA"; two or more in the same room: "DELTA +1"
-    auto t = names[0];
-    if (names.size() > 1)
-        t = (t.contains (": ") ? t.fromFirstOccurrenceOf (": ", false, false) : t.replace ("TRACKING BYPASS", "TRACKING")) + " +" + juce::String (names.size() - 1);
+    // "LISTEN: DELTA"; two or more in the same room: "LISTEN: DELTA +1"
+    const auto t = names[0] + (names.size() > 1 ? " +" + juce::String (names.size() - 1) : juce::String());
     if (t != text)
     {
         text = t;
@@ -235,28 +240,11 @@ void ListenMark::setModes (const juce::StringArray& names)
 
 void ListenMark::paintButton (juce::Graphics& g, bool over, bool down)
 {
-    const auto& p = pal();
-    const auto c = buttonFill (p.bypassOn, over, down);
-    g.setColour (c);
+    g.setColour (pal().listenOn.darker (down ? 0.25f : over ? 0.12f : 0.0f));      // (darker: white is still read on it)
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
-    g.setColour (inkOn (c));
-    auto r = getLocalBounds();
-    const auto more = ko (u8"누르면 끕니다");
-    const auto bold = uiFont (17.0f, true), plain = uiFont (15.0f);
-    const float one = textWidth (bold, text), two = textWidth (plain, more);
-    if (one + two + 34.0f <= (float) getWidth())
-    {
-        auto line = r.toFloat().withSizeKeepingCentre (one + two + 14.0f, (float) getHeight());
-        g.setFont (bold);
-        drawLine (g, text, line, juce::Justification::centredLeft);
-        g.setFont (plain);
-        drawLine (g, more, line, juce::Justification::centredRight);
-        return;
-    }
-    g.setFont (uiFont (15.5f, true));
-    drawLine (g, text, r.removeFromTop (getHeight() / 2 + 1), juce::Justification::centred);
-    g.setFont (uiFont (14.0f));
-    drawLine (g, more, r.translated (0, -1), juce::Justification::centred);
+    g.setColour (juce::Colours::white);
+    g.setFont (font());
+    drawLine (g, text + turnsOff(), getLocalBounds(), juce::Justification::centred);
 }
 
 } // namespace fx

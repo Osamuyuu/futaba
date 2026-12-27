@@ -58,6 +58,7 @@ namespace
         p.buttonOn = c (0xff2f6f4a);
         p.buttonOnText = juce::Colours::white;
         p.bypassOn = c (0xffb04343);
+        p.listenOn = c (0xffb3322a);
         p.popupBg = c (0xff151924);
         p.popupHighlight = c (0xff2a3040);
         p.popupHighlightText = juce::Colours::white;
@@ -127,6 +128,7 @@ namespace
         p.buttonOn = c (0xfff8c6d6);
         p.buttonOnText = c (0xff6a2843);
         p.bypassOn = c (0xffd23a5f);   // clearly deeper than the other "on" buttons: bypass must not go unnoticed
+        p.listenOn = c (0xffc22c4a);
         p.popupBg = c (0xfffff7fa);
         p.popupHighlight = c (0xfff9d6e2);
         p.popupHighlightText = c (0xff4a2633);

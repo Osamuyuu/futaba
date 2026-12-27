@@ -56,6 +56,8 @@ int WheelRun::take (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
     return whole;
 }
 
+void copyHint (juce::Component& to, const juce::Component& from) { to.getProperties().set ("hint", from.getProperties()["hint"]); }
+
 //==============================================================================
 juce::Component*& menuParentForTesting()
 {
@@ -124,21 +126,39 @@ namespace
             t = t.trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
         return k ? t + "k" : t;
     }
+
+    // the same with one digit less: "1.3k"
+    juce::String rounded (const juce::String& text)
+    {
+        const auto t = shortest (text);
+        const double v = t.getDoubleValue();
+        return (std::abs (v) < 10.0 ? juce::String (v, 1) : juce::String (juce::roundToInt (v))) + (t.endsWithChar ('k') ? "k" : "");
+    }
 }
 
+bool ValueField::isTwo() const { return partner != nullptr && partner->getCurrentValueAsText() != param->getCurrentValueAsText(); }
+
+// As much of the value as the box has room for: the letters do not get smaller, the unit goes.
 juce::String ValueField::getShownText() const
 {
     const auto text = param->getCurrentValueAsText();
-    if (partner != nullptr)
+    juce::StringArray forms;
+    if (isTwo())
     {
         const auto other = partner->getCurrentValueAsText();
-        if (other != text)
-            return shortest (text) + " / " + shortest (other);
+        forms = { shortest (text) + " / " + shortest (other), rounded (text) + " / " + rounded (other) };
     }
-    return compact ? shortened (text) : text;
+    else
+    {
+        const auto brief = shortened (text);
+        if (! compact) forms.add (text);
+        forms.addArray (juce::StringArray { brief, brief.replace ("ms", ""), brief.replace (".0:1", ":1"), brief.upToFirstOccurrenceOf (":", false, false) });
+    }
+    for (auto& f : forms)
+        if (getWidth() <= 0 || textWidth (getFont(), f) <= (float) getWidth() - 4.0f)
+            return f;
+    return forms[forms.size() - 1];
 }
-
-juce::Font ValueField::getFont (bool two) const { return uiFont (two ? fontHeight * 0.8f : fontHeight, tint != Tint::Neutral || fontHeight > 18.0f); }
 
 void ValueField::paint (juce::Graphics& g)
 {
@@ -152,10 +172,9 @@ void ValueField::paint (juce::Graphics& g)
     if (editor != nullptr)
         return;
     const auto c = tintText (tint);
-    const auto shown = getShownText();
     g.setColour (dimmed || ! isEnabled() ? faded (c, p.field) : c);
-    g.setFont (getFont (shown.contains (" / ")));
-    drawLine (g, shown, getLocalBounds(), juce::Justification::centred);
+    g.setFont (getFont());
+    drawLine (g, getShownText(), getLocalBounds(), juce::Justification::centred);
 }
 
 void ValueField::resized()
@@ -282,8 +301,8 @@ void ValueField::showEditor()
     if (editor != nullptr)
         return;
     editor = std::make_unique<juce::TextEditor>();
-    textShown = getShownText().contains (" / ") ? getShownText() : param->getCurrentValueAsText();
-    const auto font = getFont (textShown.contains (" / "));
+    textShown = isTwo() ? shortest (param->getCurrentValueAsText()) + " / " + shortest (partner->getCurrentValueAsText()) : param->getCurrentValueAsText();
+    const auto font = getFont();
     editor->setFont (font);
     editor->setJustification (juce::Justification::centred);
     editor->setText (textShown, false);
@@ -351,10 +370,11 @@ PairField::PairField (juce::AudioProcessorValueTreeState& s, const juce::String&
 
 void PairField::describe (const juce::String& what)
 {
+    description = what;
     const auto pre = what.isEmpty() ? juce::String() : what + " | ";
-    setHint (t, pre + ko (u8"초록 = Transient  드래그·휠: 조절  Ctrl: 정밀  더블클릭: 입력  Alt+클릭: 기본값"));
-    setHint (n, pre + ko (u8"파랑 = Tonal  드래그·휠: 조절  Ctrl: 정밀  더블클릭: 입력  Alt+클릭: 기본값"));
-    setHint (*this, pre + ko (u8"가운데 손잡이  드래그: 둘을 함께(차이 유지)  더블클릭: Tonal을 Transient에 맞춤"));
+    setHint (t, pre + ko (u8"초록 = Transient  드래그·휠  Ctrl: 정밀  더블클릭: 입력  Alt+클릭: 기본값"));
+    setHint (n, pre + ko (u8"파랑 = Tonal  드래그·휠  Ctrl: 정밀  더블클릭: 입력  Alt+클릭: 기본값"));
+    setHint (*this, pre + ko (u8"화살표  드래그: 둘 함께 (차이 유지)  더블클릭: Tonal을 Transient에 맞춤"));
 }
 
 void PairField::resized()
@@ -493,7 +513,7 @@ void ChoiceButton::paintButton (juce::Graphics& g, bool over, bool down)
     drawLine (g, getShownText(), getLocalBounds().withTrimmedRight (getWidth() - 6 - textRoom()), juce::Justification::centred);
     if (hasArrow())
     {
-        const float k = fontHeight / 15.0f, ax = (float) getWidth() - 9.0f * k, ay = (float) getHeight() * 0.5f;
+        const float k = fontHeight / 11.5f, ax = (float) getWidth() - 9.0f * k, ay = (float) getHeight() * 0.5f;
         juce::Path a;
         a.addTriangle (ax - 3.5f * k, ay - 2.0f * k, ax + 3.5f * k, ay - 2.0f * k, ax, ay + 2.5f * k);
         g.setColour (p.textDim);
@@ -564,7 +584,7 @@ void ViewSwitch::Half::paintButton (juce::Graphics& g, bool over, bool down)
     g.setColour (p.line);
     g.strokePath (shape, juce::PathStrokeType (1.0f));
     g.setColour (readableOn (c, lit ? p.buttonOnText : marked ? p.accentText : p.text));
-    g.setFont (uiFont (18.0f, true));
+    g.setFont (uiFont (15.0f, true));
     drawLine (g, text, getLocalBounds(), juce::Justification::centred);
 }
 
@@ -616,7 +636,7 @@ void PresetBox::showPopup()
             item.isTicked = item.itemID == now;
     menu.setLookAndFeel (&getLookAndFeel());
     auto options = juce::PopupMenu::Options().withTargetComponent (this).withItemThatMustBeVisible (now).withInitiallySelectedItem (now)
-                                             .withMinimumWidth (getWidth()).withMaximumNumColumns (1).withStandardItemHeight (getHeight() - 8);
+                                             .withMinimumWidth (getWidth()).withMaximumNumColumns (1);
     if (auto* parent = menuParentForTesting())
         options = options.withParentComponent (parent);
     juce::Component::SafePointer<PresetBox> safe (this);
@@ -633,10 +653,11 @@ void PresetBox::showPopup()
 SaveOverlay::SaveOverlay (std::function<Result (const juce::String&, bool)> onSave, std::function<void()> onCancel)
     : save (std::move (onSave)), cancel (std::move (onCancel))
 {
-    title.setFont (uiFont (15.5f, true));
+    title.setFont (uiFont (15.0f, true));
     addAndMakeVisible (title);
 
-    nameEditor.setFont (uiFont (15.5f));
+    nameEditor.setFont (uiFont (15.0f));
+    nameEditor.setIndents (6, 6);
     nameEditor.onReturnKey = [this] { pressSave(); };
     nameEditor.onTextChange = [this] { ask (ko (u8"프리셋 이름"), ko (u8"저장")); };      // another name: a new question
     nameEditor.onEscapeKey = [this] { cancel(); };
@@ -674,13 +695,13 @@ void SaveOverlay::pressSave()
     }
 }
 
-static constexpr int kBoxW = 420;
+static constexpr int kBoxW = 470, kBoxH = 142;
 
 void SaveOverlay::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     g.fillAll (p.overlayVeil);
-    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, 132).toFloat();
+    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, kBoxH).toFloat();
     g.setColour (p.overlayBox);
     g.fillRoundedRectangle (box, 6.0f);
     g.setColour (p.line);
@@ -689,15 +710,15 @@ void SaveOverlay::paint (juce::Graphics& g)
 
 void SaveOverlay::resized()
 {
-    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, 132).reduced (16, 12);
-    title.setBounds (box.removeFromTop (24));
+    auto box = getLocalBounds().withSizeKeepingCentre (kBoxW, kBoxH).reduced (16, 14);
+    title.setBounds (box.removeFromTop (28));
     box.removeFromTop (6);
-    nameEditor.setBounds (box.removeFromTop (30));
+    nameEditor.setBounds (box.removeFromTop (34));
     box.removeFromTop (12);
-    auto row = box.removeFromTop (28);
-    cancelButton.setBounds (row.removeFromRight (80));
+    auto row = box.removeFromTop (32);
+    cancelButton.setBounds (row.removeFromRight (88));
     row.removeFromRight (8);
-    saveButton.setBounds (row.removeFromRight (80));
+    saveButton.setBounds (row.removeFromRight (88));
 }
 
 void SaveOverlay::focus() { nameEditor.grabKeyboardFocus(); }

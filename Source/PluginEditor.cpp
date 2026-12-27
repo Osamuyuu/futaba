@@ -14,18 +14,20 @@ MainView::MainView (FxAudioProcessor& p)
       bypassButton (p.apvts, pid::bypass, "Bypass"),
       analyzerButton (p.apvts, pid::anOn, "Analyzer"),
       maskButton (p.apvts, pid::maskOn, "Masking"),
-      sourceButton (p.apvts, pid::source),
+      sourceButton (p.apvts, pid::source, { "Full Mix", "Drums", "Kick", "Snare", "Electronic Beat|Electronic", "Bass", "Acoustic Guitar|Acoustic Gtr",
+                                            "Distorted Guitar|Distorted Gtr|Dist. Guitar", "Piano", "Vocal", "Strings", "Synth Lead", "Synth Pad",
+                                            "Horn", "Horn Section", "Woodwinds" }),
       lockButton (p.apvts, pid::srclock, "Lock"),
       sepField (p.apvts, pid::sep), decayField (p.apvts, pid::decay), smoothField (p.apvts, pid::smooth),
-      splitLabel ("SPLIT", 15.0f, true),
-      sourceLabel ("Source", 15.0f, false, juce::Justification::centredRight),
+      splitLabel ("SPLIT", kTextEm, true),
+      sourceLabel ("Source", kTextEm, false, juce::Justification::centredRight),
       sourceCaption (ko (u8"소리 종류"), 15.0f, false, juce::Justification::centredRight),
-      sepLabel ("Transient Separation", 15.0f, false, juce::Justification::centredRight),
-      decayLabel ("Transient Decay", 15.0f, false, juce::Justification::centredRight),
-      smoothLabel ("Smoothing", 15.0f, false, juce::Justification::centredRight),
-      hintLabel ({}, 15.5f, false),
-      latencyLabel ({}, 14.5f, false, juce::Justification::centredRight),
-      versionLabel (juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, 15.5f, false, juce::Justification::centredRight),
+      sepLabel ("Transient Separation", kTextEm, false, juce::Justification::centredRight),
+      decayLabel ("Transient Decay", kTextEm, false, juce::Justification::centredRight),
+      smoothLabel ("Smoothing", kTextEm, false, juce::Justification::centredRight),
+      hintLabel ({}, 15.0f, false),
+      latencyLabel ({}, 13.0f, false, juce::Justification::centredRight),
+      versionLabel (juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, 13.0f, false, juce::Justification::centredRight),
       proc (p)
 {
     // top bar
@@ -35,7 +37,7 @@ MainView::MainView (FxAudioProcessor& p)
     {
         const auto name = proc.presets.getNames()[id - 1];
         if (! proc.presets.load (id - 1))
-            tell (ko (u8"프리셋을 불러오지 못했습니다: ") + name + ko (u8" (파일이 없거나 손상됨). 지금 설정은 그대로입니다"));
+            tell (ko (u8"프리셋을 불러오지 못했습니다 (파일이 없거나 손상됨). 지금 설정은 그대로입니다: ") + name);
         refreshPresetBox();
         plot.chooseOneThatIsOn();
     };
@@ -81,7 +83,7 @@ MainView::MainView (FxAudioProcessor& p)
     setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽(A↔B)에 복사. Undo로 되돌릴 수 있습니다"));
     setHint (analyzerButton, ko (u8"Analyzer — 스펙트럼 분석기 켜기/끄기"));
     setHint (analyzerMenu, ko (u8"Analyzer 옵션 — Source(All / Split / Transient / Tonal), Routing(Pre / Post), Resolution, Decay, Freeze"));
-    setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역 표시. 켜면 그래프 위에 설정 줄이 나옵니다 (비교할 트랙에도 이 플러그인 필요)"));
+    setHint (maskButton, ko (u8"Masking — 다른 트랙과 서로 가리는 대역을 표시. 켜면 그래프 위에 설정이 나옵니다 (그 트랙에도 Futaba 필요)"));
     setHint (zoomButton, ko (u8"Zoom — 그래프의 dB 범위를 지금 곡선에 맞춤"));
     setHint (zoomMenu, ko (u8"Zoom 목록 — ±6 / ±12 / ±18 / ±30 dB"));
     setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율, 맨 아래 줄은 버전"));
@@ -90,6 +92,14 @@ MainView::MainView (FxAudioProcessor& p)
     setHint (sepField, ko (u8"Transient Separation — 올릴수록 Transient로 나뉘는 부분이 줄고 경계가 또렷해집니다 (Solo로 들으며 맞추세요)"));
     setHint (decayField, ko (u8"Transient Decay — Transient 구간이 닫히는 속도를 늦춤 = Transient가 길어지고 Tonal이 천천히 올라옴"));
     setHint (smoothField, ko (u8"Smoothing — 판단 속도를 늦춰 튀는 소리·거친 전환을 다듬음. 올릴수록 두 곡선의 차이가 줄어듭니다"));
+
+    copyHint (sourceLabel, sourceButton);
+    copyHint (sourceCaption, sourceButton);
+    copyHint (sepLabel, sepField);
+    copyHint (decayLabel, decayField);
+    copyHint (smoothLabel, smoothField);
+    setHint (splitLabel, ko (u8"Split — 소리를 Transient(순간적인 소리)와 Tonal(지속되는 소리)로 나누는 방법. Solo로 들으며 맞추세요"));
+    setHint (versionLabel, ko (u8"이 플러그인의 이름과 버전"));
 
     for (auto* c : std::initializer_list<juce::Component*> { &presetBox, &prevButton, &nextButton, &saveButton, &undoButton, &redoButton, &aButton, &bButton,
                                                               &copyButton, &analyzerButton, &analyzerMenu, &maskButton, &zoomButton, &zoomMenu, &gearButton,
@@ -157,13 +167,10 @@ void MainView::applyView()
     for (auto* c : std::initializer_list<juce::Component*> { &strip, &bypassButton, &sourceCaption, &versionLabel })
         c->setVisible (simple);
     for (auto* c : std::initializer_list<juce::Component*> { &prevButton, &nextButton, &undoButton, &redoButton, &bypassButton })
-        setFontHeight (*c, simple ? 19.0f : 15.0f);
-    setFontHeight (presetBox, simple ? 17.5f : 15.0f);   // (the longest name has to fit)
-    sourceButton.setValueFont (simple ? 20.0f : 15.0f, simple);
-    sourceLabel.setFontSize (simple ? 18.0f : 15.0f, simple);
+        setFontHeight (*c, simple ? 15.0f : kTextEm);
+    sourceButton.setValueFont (simple ? 20.0f : kTextEm, simple);
+    sourceLabel.setFontSize (simple ? 18.0f : kTextEm, simple);
     sourceLabel.colour = simple ? std::function<juce::Colour()> ([] { return pal().text; }) : nullptr;
-    hintLabel.setFontSize (simple ? 18.0f : 15.5f, false);
-    presetBox.lookAndFeelChanged();                   // (takes the font over)
     plot.setSimple (simple);
     master.setSimple (simple);
     strip.show (plot.getChosen());
@@ -179,6 +186,7 @@ void MainView::showHidden()
 {
     const auto now = simple ? hiddenSettings (proc) : juce::StringArray();
     listenMark.setModes (simple ? listeningModes (proc) : juce::StringArray());
+    placeListenMark();
     viewSwitch.setState (simple, now.size());
     if (now == hidden && hintLabel.getWidth() == hiddenRoom)
         return;
@@ -202,6 +210,14 @@ void MainView::showHidden()
         text << "   |   " << hidden[i];
     }
     setHint (viewSwitch.full, text);
+}
+
+// Above the right end of the graph, which makes room for it.
+void MainView::placeListenMark()
+{
+    plot.setRoomAbove (listenMark.isVisible() ? 36 : 0);
+    const int w = listenMark.getWantedWidth();
+    listenMark.setBounds (plot.getX() + juce::roundToInt (plot.getGraphArea().getRight()) - w, plot.getY() + 8, w, 30);
 }
 
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -337,7 +353,7 @@ void MainView::saveMenuChosen (int r)
     if (r == 1)
     {
         if (! proc.presets.saveUser (proc.presets.getCurrentName()))
-            tell (ko (u8"저장하지 못했습니다: ") + proc.presets.getCurrentName() + ko (u8" (폴더 권한이나 남은 용량을 확인하세요)"));
+            tell (ko (u8"저장하지 못했습니다 (폴더 권한이나 남은 용량을 확인하세요): ") + proc.presets.getCurrentName());
         refreshPresetBox();
     }
     else if (r == 2) openSaveOverlay();
@@ -370,16 +386,16 @@ void MainView::fileChosen (int what, const juce::File& f)
     if (what == 3)
     {
         if (! proc.presets.saveToFile (f.withFileExtension ("xml")))
-            tell (ko (u8"저장하지 못했습니다: ") + name + ko (u8" (폴더 권한이나 남은 용량을 확인하세요)"));
+            tell (ko (u8"저장하지 못했습니다 (폴더 권한이나 남은 용량을 확인하세요): ") + name);
     }
     else if (what == 4 ? ! proc.presets.loadFromFile (f) : ! proc.presets.importFile (f))
-        tell ((what == 4 ? ko (u8"불러오지 못했습니다: ") : ko (u8"가져오지 못했습니다: ")) + name + ko (u8" (Futaba 프리셋이 아니거나 손상됨)"));
+        tell ((what == 4 ? ko (u8"불러오지 못했습니다") : ko (u8"가져오지 못했습니다")) + ko (u8" (Futaba 프리셋이 아니거나 손상됨): ") + name);
     refreshPresetBox();
 }
 
 void MainView::tell (const juce::String& text)
 {
-    notice = text;
+    notice = fitted (hintLabel.getFont(), text, (float) hintLabel.getWidth());
     noticeUntilMs = juce::Time::getMillisecondCounterHiRes() + 8000.0;
     hintLabel.setText (notice);
 }
@@ -475,7 +491,7 @@ juce::String MainView::hintFor (juce::Component* c) const
     }
     if (simple)
         return ko (u8"소리를 순간적인 부분(초록)과 지속되는 부분(파랑)으로 나눠 따로 EQ합니다 — 그래프를 클릭하면 밴드가 생깁니다");
-    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다   초록 = Transient(순간적인 소리)   파랑 = Tonal(지속되는 소리)");
+    return ko (u8"마우스를 올리면 설명이 여기에 나옵니다   초록 = Transient(순간적인 소리)   파랑 = Tonal(지속되는 소리)");
 }
 
 void MainView::timerCallback()
@@ -522,10 +538,12 @@ void MainView::timerCallback()
 
     const int lat = proc.getLatencySamples();
     const double sr = proc.getSampleRate();
+    const auto samples = juce::String (lat) + ko (u8" 샘플");
     if (Registry::get().isTrackingBypassed())
-        latencyLabel.setText ("Tracking Bypass  -  Latency 0");
+        latencyLabel.setText ("Tracking Bypass: 0 ms");
     else
-        latencyLabel.setText ("Latency " + juce::String (lat) + " smp" + (sr > 0.0 ? " (" + juce::String (1000.0 * lat / sr, 1) + " ms)" : juce::String()));
+        latencyLabel.setText ("Latency " + (sr > 0.0 ? juce::String (1000.0 * lat / sr, 1) + " ms" : samples));
+    setHint (latencyLabel, ko (u8"Latency — 소리가 늦게 나오는 시간: ") + samples + ko (u8". DAW가 알아서 맞춥니다. 녹음할 땐 Tracking Bypass를 켜세요"));
 
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
     hintLabel.setText (now < noticeUntilMs ? notice : hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr));
@@ -540,19 +558,20 @@ void MainView::paint (juce::Graphics& g)
     g.fillRect (top);
     g.setColour (p.line);
     g.drawHorizontalLine (top.getBottom() - 1, 0.0f, (float) getWidth());
-    if (titleArea.getWidth() > 80 && ! listenMark.isVisible())
+    const auto name = juce::String (JucePlugin_Name).toUpperCase();
+    g.setFont (uiFont (simple ? 20.0f : 18.0f, true));
+    if (textWidth (g.getCurrentFont(), name) + 6.0f <= (float) titleArea.getWidth())
     {
-        g.setFont (uiFont (22.0f, true));
         g.setColour (p.title);
-        drawLine (g, juce::String (JucePlugin_Name).toUpperCase(), titleArea, juce::Justification::centred);
+        drawLine (g, name, titleArea, juce::Justification::centred);
     }
-    auto bottom = getLocalBounds().removeFromBottom (simple ? kHintH : kHintH + 36);
+    auto bottom = getLocalBounds().removeFromBottom (simple ? kHintH : kHintH + kSplitH);
     g.setColour (p.bar);
     g.fillRect (bottom);
     g.setColour (p.line);
     g.drawHorizontalLine (bottom.getY(), 0.0f, (float) getWidth());
     if (! simple)
-        g.drawHorizontalLine (bottom.getY() + 36, 0.0f, (float) getWidth());
+        g.drawHorizontalLine (bottom.getY() + kSplitH, 0.0f, (float) getWidth());
 }
 
 void MainView::resized()
@@ -570,19 +589,19 @@ void MainView::layoutSimple()
 {
     auto r = getLocalBounds();
 
-    auto top = r.removeFromTop (kHeaderH).reduced (8, 6);
+    auto top = r.removeFromTop (kHeaderH).reduced (8, 7);
     gearButton.setBounds (top.removeFromRight (kGearW));
     top.removeFromRight (8);
     viewSwitch.setBounds (top.removeFromRight (kSwitchW));
     top.removeFromRight (10);
-    bypassButton.setBounds (top.removeFromRight (78));
-    top.removeFromRight (14);
-    sourceButton.setBounds (top.removeFromRight (156));
+    bypassButton.setBounds (top.removeFromRight (76));
+    top.removeFromRight (12);
+    sourceButton.setBounds (top.removeFromRight (174));
     top.removeFromRight (7);
-    auto name = top.removeFromRight (58);
-    sourceLabel.setBounds (name.removeFromTop (19));
-    sourceCaption.setBounds (name.withTrimmedTop (-1));
-    presetBox.setBounds (top.removeFromLeft (juce::jlimit (246, 320, getWidth() / 4 - 30)));
+    auto name = top.removeFromRight (74).expanded (0, 4);
+    sourceLabel.setBounds (name.removeFromTop (25));
+    sourceCaption.setBounds (name.translated (0, -2));
+    presetBox.setBounds (top.removeFromLeft (juce::jlimit (262, 330, getWidth() / 4 - 18)));
     top.removeFromLeft (4);
     prevButton.setBounds (top.removeFromLeft (30));
     top.removeFromLeft (3);
@@ -591,16 +610,16 @@ void MainView::layoutSimple()
     undoButton.setBounds (top.removeFromLeft (60));
     top.removeFromLeft (4);
     redoButton.setBounds (top.removeFromLeft (60));
-    titleArea = top.reduced (8, 0);
-    listenMark.setBounds (titleArea.withSizeKeepingCentre (juce::jmin (300, titleArea.getWidth()), titleArea.getHeight()));
+    titleArea = top.reduced (6, 0);
 
     auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (12).withTrimmedRight (cornerWidth());
-    versionLabel.setBounds (hint.removeFromRight (110));
+    versionLabel.setBounds (hint.removeFromRight (100));
     hintLabel.setBounds (hint);
     strip.setBounds (r.removeFromBottom (SimpleStrip::kHeight));
-    master.setBounds (r.removeFromRight (190));
+    master.setBounds (r.removeFromRight (204));
     plot.setBounds (r);
     gdPanel.setVisible (false);
+    placeListenMark();
 }
 
 void MainView::layoutFull()
@@ -608,61 +627,49 @@ void MainView::layoutFull()
     auto r = getLocalBounds();
 
     auto top = r.removeFromTop (kHeaderH).reduced (8, 7);
-    presetBox.setBounds (top.removeFromLeft (juce::jlimit (208, 250, getWidth() / 5)));
-    top.removeFromLeft (4);
-    prevButton.setBounds (top.removeFromLeft (26));
-    top.removeFromLeft (2);
-    nextButton.setBounds (top.removeFromLeft (26));
-    top.removeFromLeft (4);
-    saveButton.setBounds (top.removeFromLeft (46));
-    top.removeFromLeft (8);
-    undoButton.setBounds (top.removeFromLeft (48));
-    top.removeFromLeft (3);
-    redoButton.setBounds (top.removeFromLeft (48));
-    top.removeFromLeft (8);
-    aButton.setBounds (top.removeFromLeft (28));
-    top.removeFromLeft (2);
-    bButton.setBounds (top.removeFromLeft (28));
-    top.removeFromLeft (3);
-    copyButton.setBounds (top.removeFromLeft (48));
     // the switch and the gear stay where they are in the Simple view
-    auto right = getLocalBounds().removeFromTop (kHeaderH).reduced (8, 6);
-    gearButton.setBounds (right.removeFromRight (kGearW));
-    right.removeFromRight (8);
-    viewSwitch.setBounds (right.removeFromRight (kSwitchW));
-    top.setRight (viewSwitch.getX() - 8);
-    zoomMenu.setBounds (top.removeFromRight (22));
-    top.removeFromRight (1);
-    zoomButton.setBounds (top.removeFromRight (50));
-    top.removeFromRight (6);
-    maskButton.setBounds (top.removeFromRight (72));
-    top.removeFromRight (6);
-    analyzerMenu.setBounds (top.removeFromRight (22));
-    top.removeFromRight (1);
-    analyzerButton.setBounds (top.removeFromRight (74));
-    titleArea = juce::Rectangle<int> (copyButton.getRight() + 8, 0, juce::jmax (0, analyzerButton.getX() - 16 - copyButton.getRight()), kHeaderH);
+    gearButton.setBounds (top.removeFromRight (kGearW));
+    top.removeFromRight (8);
+    viewSwitch.setBounds (top.removeFromRight (kSwitchW));
+    top.removeFromRight (8);
+    auto fromRight = [&top] (juce::Component& c, int w, int gap) { c.setBounds (top.removeFromRight (w)); top.removeFromRight (gap); };
+    fromRight (zoomMenu, 22, 1);
+    fromRight (zoomButton, 50, 6);
+    fromRight (maskButton, 70, 6);
+    fromRight (analyzerMenu, 22, 1);
+    fromRight (analyzerButton, 72, 6);
+    auto fromLeft = [&top] (juce::Component& c, int w, int gap) { c.setBounds (top.removeFromLeft (w)); top.removeFromLeft (gap); };
+    fromLeft (presetBox, juce::jlimit (266, 300, getWidth() / 5 + 42), 4);
+    fromLeft (prevButton, 26, 2);
+    fromLeft (nextButton, 26, 4);
+    fromLeft (saveButton, 44, 8);
+    fromLeft (undoButton, 48, 3);
+    fromLeft (redoButton, 48, 8);
+    fromLeft (aButton, 28, 2);
+    fromLeft (bButton, 28, 3);
+    fromLeft (copyButton, 48, 6);
+    titleArea = top;
 
     auto hint = r.removeFromBottom (kHintH).withTrimmedLeft (10).withTrimmedRight (cornerWidth());
-    latencyLabel.setBounds (hint.removeFromRight (230));
+    latencyLabel.setBounds (hint.removeFromRight (148));
     hintLabel.setBounds (hint);
 
-    auto split = r.removeFromBottom (36).reduced (10, 5);
-    splitLabel.setBounds (split.removeFromLeft (48));
+    auto split = r.removeFromBottom (kSplitH).reduced (10, 5);
+    splitLabel.setBounds (split.removeFromLeft (50));
     sourceLabel.setBounds (split.removeFromLeft (54));
     split.removeFromLeft (6);
     sourceButton.setBounds (split.removeFromLeft (150));
     split.removeFromLeft (4);
     lockButton.setBounds (split.removeFromLeft (48));
-    const int fw = 62;
-    auto field = [&split, fw] (TextLabel& l, ValueField& f, int lw)
+    auto field = [&split] (TextLabel& l, ValueField& f, int lw)
     {
         l.setBounds (split.removeFromLeft (lw));
         split.removeFromLeft (6);
-        f.setBounds (split.removeFromLeft (fw));
+        f.setBounds (split.removeFromLeft (64));
     };
-    field (sepLabel, sepField, 152);
-    field (decayLabel, decayField, 122);
-    field (smoothLabel, smoothField, 92);
+    field (sepLabel, sepField, 160);
+    field (decayLabel, decayField, 128);
+    field (smoothLabel, smoothField, 96);
 
     master.setBounds (r.removeFromRight (204));
     lastBandHeight = bands.getWantedHeight();
@@ -721,12 +728,12 @@ juce::Rectangle<int> FxAudioProcessorEditor::roomOnScreen() const
     {
         // where the window is, or, before it is on any screen, where the mouse is that opens it
         const auto& displays = juce::Desktop::getInstance().getDisplays();
-        const auto* d = isShowing() ? displays.getDisplayForRect (getScreenBounds()) : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+        const auto* d = isShowing() ? displays.getDisplayForRect (getScreenBounds()) : displays.getDisplayForPoint (juce::Desktop::getMousePosition().toFloat());
         if (d == nullptr)
             d = displays.getPrimaryDisplay();
         if (d == nullptr)
             return {};
-        area = d->userArea;
+        area = d->userBounds.toNearestInt();
     }
     return area.withTrimmedTop (80);
 }

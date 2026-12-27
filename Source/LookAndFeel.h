@@ -17,10 +17,15 @@ inline juce::String uiTypefaceName()
    #endif
 }
 
-inline juce::Font uiFont (float height, bool bold = false)
-{
-    return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
-}
+/** A font by the size of its letters in em px: what a text program calls "15 px". (JUCE's own font height is ascent +
+    descent, 1.33 em in Malgun Gothic and something else in the Mac's font: one number would give letters of two sizes.) */
+juce::Font uiFont (float em, bool bold = false);
+/** The same font with the middle of its capital letters and digits in the middle of the line (JUCE centres a line by the
+    font's ascent and descent, and not every font has its letters halfway between them). The size of the letters stays. */
+juce::FontOptions centredOnCapitals (const juce::FontOptions&);
+
+/** Names, values, buttons and lists, where nothing else is said. */
+constexpr float kTextEm = 14.0f;
 
 /** One line of text at its true width. (Graphics::drawText leaves out the letters that do not fit, without a word: here
     they are drawn, and the window test finds them outside of their place.) */
@@ -30,8 +35,8 @@ inline float textWidth (const juce::Font& f, const juce::String& t) { return juc
 /** The text where there is room for it, otherwise as much of it as there is, ending in "...". */
 juce::String fitted (const juce::Font&, const juce::String& text, float room);
 
-/** The font size of a button or list, where it is not the usual one. */
-inline void setFontHeight (juce::Component& c, float height) { c.getProperties().set ("fontHeight", height); }
+/** The size of the letters of a button or list (em px), where it is not the usual one. */
+inline void setFontHeight (juce::Component& c, float em) { c.getProperties().set ("fontHeight", em); }
 
 /** The colour of a button under the mouse, or pressed. */
 juce::Colour buttonFill (juce::Colour, bool over, bool down);

@@ -17,12 +17,19 @@ GlobalDynPanel::GlobalDynPanel (FxAudioProcessor& p)
         addAndMakeVisible (*c);
     for (auto* pf : { &thresh, &knee, &ratio, &attack, &release })
         pf->setCompact (true);
-    thresh.describe (ko (u8"Global Thresh — 이 레벨 위의 신호에 작동 (−90…0 dB)"));
-    knee.describe (ko (u8"Knee — 0 dB: 바로 꺾임, 키우면 Thresh 주변에서 부드럽게"));
+    thresh.describe (ko (u8"Global Thresh — 넘으면 작동 (−90…0 dB)"));
+    knee.describe (ko (u8"Knee — 클수록 부드럽게 꺾임 (0 dB: 바로)"));
     ratio.describe (ko (u8"Ratio — 1:1…20:1"));
     attack.describe (ko (u8"Attack — Auto 또는 0.5…500 ms"));
     release.describe (ko (u8"Release — Auto 또는 5 ms…5 s"));
     setHint (*this, ko (u8"Global Dynamics 상세 — Thresh 위의 신호를 Range 한도까지 압축(−)·확장(+). Auto는 사용법 참고"));
+    copyHint (nameHints[0], routing);
+    copyHint (nameHints[1], key);
+    const PairField* const pairs[] = { &thresh, &knee, &ratio, &attack, &release };
+    for (int i = 0; i < 5; ++i)
+        setHint (nameHints[2 + i], pairs[i]->getDescription());
+    for (auto& n : nameHints)
+        addAndMakeVisible (n);
 }
 
 void GlobalDynPanel::paint (juce::Graphics& g)
@@ -34,25 +41,22 @@ void GlobalDynPanel::paint (juce::Graphics& g)
     g.setColour (p.accent.withAlpha (0.7f));
     g.drawRoundedRectangle (r, 5.0f, 1.2f);
     g.setColour (p.text);
-    g.setFont (uiFont (15.0f, true));
-    drawLine (g, "GLOBAL DYNAMICS", juce::Rectangle<int> (12, 6, getWidth() - 24, 20), juce::Justification::centredLeft);
-    g.setFont (uiFont (14.5f, true));
+    g.setFont (uiFont (kTextEm, true));
+    drawLine (g, "GLOBAL DYNAMICS", juce::Rectangle<int> (12, 6, getWidth() - 24, 22), juce::Justification::centredLeft);
     g.setColour (p.textDim);
-    int y = 30;
-    for (auto* n : { "ROUTING", "KEY", "THRESH", "KNEE", "RATIO", "ATTACK", "RELEASE" })
-    {
-        drawLine (g, n, juce::Rectangle<int> (12, y, 74, 28), juce::Justification::centredLeft);
-        y += 28;
-    }
+    const char* const names[7] = { "ROUTING", "KEY", "THRESH", "KNEE", "RATIO", "ATTACK", "RELEASE" };
+    for (int i = 0; i < 7; ++i)
+        drawLine (g, names[i], nameHints[i].getBounds(), juce::Justification::centredLeft);
 }
 
 void GlobalDynPanel::resized()
 {
-    int y = 30;
+    int i = 0;
     for (auto* c : std::initializer_list<juce::Component*> { &routing, &key, &thresh, &knee, &ratio, &attack, &release })
     {
-        c->setBounds (juce::Rectangle<int> (90, y, getWidth() - 102, 28).reduced (0, 3));
-        y += 28;
+        const int y = kTop + i * kRow;
+        nameHints[i++].setBounds (12, y, 80, kRow);
+        c->setBounds (juce::Rectangle<int> (96, y, getWidth() - 108, kRow).reduced (0, 2));
     }
 }
 
@@ -99,7 +103,7 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
 
     setHint (soloT, ko (u8"Solo Transient — EQ와 마스터를 거친 Transient만 듣기 (Split을 맞출 때 유용)"));
     setHint (soloN, ko (u8"Solo Tonal — EQ와 마스터를 거친 Tonal만 듣기"));
-    setHint (gdButton, ko (u8"Global Dynamics — Transient / Both / Tonal 중 어디에 걸지, 또는 Off"));
+    setHint (gdButton, ko (u8"Global Dynamics — Transient / Both / Tonal 중 어디에 걸지, 또는 Off (RNG를 움직여도 켜집니다)"));
     setHint (gdPopout, ko (u8"Global Dynamics 상세(Pre/Post, Key, Thresh, Knee, Ratio, Attack, Release) 열기·닫기"));
     setHint (panModeButton, ko (u8"PAN ↔ M/S 전환 — PAN: 전체의 좌우 밸런스 / M/S: 전체의 스테레오 폭 (스테레오 트랙에서만)"));
     setHint (phase, ko (u8"Phase Invert — 출력 위상 반전"));
@@ -109,13 +113,23 @@ MasterPanel::MasterPanel (FxAudioProcessor& p)
     setHint (eqBypass, ko (u8"EQ Bypass — 밴드만 끄고 마스터(출력·글로벌 다이내믹스·팬)는 유지"));
     setHint (tracking, ko (u8"Tracking Bypass — 이 프로젝트의 모든 Futaba를 한 번에 끄고 레이턴시를 0으로 (녹음용). 다시 누르면 전부 복귀"));
     output.describe (ko (u8"Output — EQ 뒤 출력 게인 (−30…+30 dB)"));
-    range.describe (ko (u8"Global Range — 압축(−) / 확장(+) 한도, 움직이면 켜짐"));
-    pan.describe (ko (u8"Pan / M/S — 전체의 좌우·폭 (L: 왼쪽·Mid  R: 오른쪽·Side)"));
-    scale.describe (ko (u8"Scale — EQ 곡선(게인·Range) 배율, 100 % = 그대로"));
+    range.describe (ko (u8"Global Range — 한도 (−압축 / +확장)"));
+    pan.describe (ko (u8"Pan / M/S — L: 왼쪽·Mid  R: 오른쪽·Side"));
+    scale.describe (ko (u8"Scale — 게인·Range 배율 (100 % = 그대로)"));
 
     for (auto* c : std::initializer_list<juce::Component*> { &soloT, &soloN, &gdButton, &gdPopout, &panModeButton, &output, &range, &pan, &scale,
                                                               &phase, &delta, &bypass, &eqBypass, &tracking, &matchButton })
         addAndMakeVisible (*c);
+
+    for (auto& l : lampHints)
+        setHint (l, ko (u8"오버 램프 — 출력이 0 dBFS에 닿으면 켜지고, 클릭할 때까지 남습니다"));
+    setHint (nameHints[0], output.getDescription());
+    copyHint (nameHints[1], matchButton);
+    setHint (nameHints[2], range.getDescription());
+    setHint (nameHints[3], scale.getDescription());
+    setHint (nameHints[4], ko (u8"Bypass — Plug-in: 전체를 끔   EQ: 밴드만 끔   Tracking Bypass: 이 프로젝트의 모든 Futaba를 끄고 레이턴시를 0으로"));
+    for (auto* a : { &meterHint, &lampHints[0], &lampHints[1], &nameHints[0], &nameHints[1], &nameHints[2], &nameHints[3], &nameHints[4] })
+        addAndMakeVisible (*a);
 
     // peaks gathered while no window was open are not "now": the meters start from here (the clip lamps stay lit until
     // they are clicked, also over a closed window)
@@ -189,11 +203,10 @@ void MasterPanel::setSimple (bool s)
     soloT.setButtonText (simple ? "Solo" : "Solo T");
     soloN.setButtonText (simple ? "Solo" : "Solo Tn");
     for (auto* b : { &soloT, &soloN })
-    {
-        if (simple) setFontHeight (*b, 21.0f);
-        else        b->getProperties().remove ("fontHeight");
-    }
-    output.setFontHeight (simple ? 26.0f : 15.0f);
+        setFontHeight (*b, simple ? 18.0f : kTextEm);
+    output.setFontHeight (simple ? 20.0f : kTextEm);
+    const auto meters = ko (u8"미터 — 넓은 막대: 지금   안쪽 막대: 평균(RMS)   선과 숫자: 최근 1.5초의 최고(dBFS)");
+    setHint (meterHint, simple ? meters : meters + ko (u8"   바깥 막대: Global Dynamics"));
     refresh();
     resized();
     repaint();
@@ -240,6 +253,12 @@ void MasterPanel::resized()
 {
     if (simple) layoutSimple();
     else        layoutFull();
+    for (int i = 0; i < 5; ++i)
+        nameHints[i].setVisible (! simple || i < 2);
+    copyHint (nameHints[1], simple ? soloT : matchButton);
+    meterHint.setBounds (juce::Rectangle<int> (0, 6, getWidth(), meterArea.getBottom() - 6).withTrimmedLeft (4));
+    for (int s = 0; s < 2; ++s)
+        lampHints[s].setBounds (clipBox[s].expanded (4, 2));
 }
 
 void MasterPanel::layoutSimple()
@@ -249,25 +268,27 @@ void MasterPanel::layoutSimple()
     output.setBounds (out.removeFromTop (40));
     simpleNames[1] = out;
     r.removeFromBottom (10);
-    auto solo = r.removeFromBottom (36 + 24);
-    auto buttons = solo.removeFromTop (36);
+    auto solo = r.removeFromBottom (38 + 25);
+    auto buttons = solo.removeFromTop (38);
     simpleNames[0] = solo;
     const int half = output.t.getWidth();
     soloT.setBounds (buttons.removeFromLeft (half));
     soloN.setBounds (buttons.removeFromRight (half));
     r.removeFromBottom (10);
-    r.removeFromTop (27 + 26 + 17);          // names, peak numbers, clip lamps
+    r.removeFromTop (26 + 27 + 18);          // names, peak numbers, clip lamps
     meterArea = r;
     // each meter above its own boxes
     const int mw = 46;
     clipBox[0] = { soloT.getBounds().getCentreX() - mw / 2 - 4, meterArea.getY() - 15, mw, 12 };
     clipBox[1] = { soloN.getBounds().getCentreX() - mw / 2 + 4, meterArea.getY() - 15, mw, 12 };
+    nameHints[0].setBounds (simpleNames[1]);
+    nameHints[1].setBounds (simpleNames[0]);
 }
 
 void MasterPanel::layoutFull()
 {
     auto r = getLocalBounds().reduced (8, 6);
-    const int rowH = 30, labelW = 56;
+    const int rowH = 30, labelW = 66;
     auto bottom = r.removeFromBottom (rowH * 9 + 10);
     r.removeFromTop (44);        // stream names + peak readouts
     r.removeFromTop (14);        // clip indicators
@@ -316,6 +337,11 @@ void MasterPanel::layoutFull()
         eqBypass.setBounds (br);
     }
     tracking.setBounds (rows[8]);
+    nameHints[0].setBounds (rows[1].withWidth (labelW - 2));
+    nameHints[1].setBounds (rows[2].withWidth (labelW - 2));
+    nameHints[2].setBounds (rows[3].withWidth (labelW - 28));
+    nameHints[3].setBounds (rows[5].withWidth (labelW - 2));
+    nameHints[4].setBounds (rows[7].withTrimmedTop (6).withWidth (labelW - 2));
 }
 
 void MasterPanel::paint (juce::Graphics& g)
@@ -327,21 +353,21 @@ void MasterPanel::paint (juce::Graphics& g)
     drawMeters (g);
     if (simple)
     {
-        g.setFont (uiFont (17.5f));
+        g.setFont (uiFont (15.0f));
         g.setColour (p.textDim);
         drawLine (g, ko (u8"이것만 듣기"), simpleNames[0], juce::Justification::centred);
-        auto area = simpleNames[1].withTrimmedTop (3);
-        g.setFont (uiFont (21.0f, true));
+        auto area = simpleNames[1].withTrimmedTop (4);
+        g.setFont (uiFont (18.0f, true));
         g.setColour (p.text);
         drawLine (g, "Output", area.removeFromTop (25), juce::Justification::centred);
-        g.setFont (uiFont (17.5f));
+        g.setFont (uiFont (15.0f));
         g.setColour (p.textDim);
         drawLine (g, ko (u8"각각의 크기 (dB)"), area, juce::Justification::centred);
         return;
     }
 
     // row names
-    g.setFont (uiFont (14.5f, true));
+    g.setFont (uiFont (kTextEm, true));
     g.setColour (p.textDim);
     drawLine (g, "OUTPUT", rows[1], juce::Justification::centredLeft);
     drawLine (g, "MATCH", rows[2], juce::Justification::centredLeft);
@@ -358,7 +384,7 @@ void MasterPanel::drawMeters (juce::Graphics& g)
     const int mw = clipBox[0].getWidth();
     auto mapY = [this] (float db) { return (float) meterArea.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * (float) meterArea.getHeight(); };
     const int gd = juce::roundToInt (plainValue (pGdOn));
-    g.setFont (uiFont (simple ? 16.0f : 14.0f));
+    g.setFont (uiFont (simple ? 13.0f : 12.5f));
     const float scaleX = 0.5f * (float) (clipBox[0].getRight() + clipBox[1].getX());
     for (float db : { 0.0f, -12.0f, -24.0f, -36.0f, -48.0f })
     {
@@ -416,16 +442,16 @@ void MasterPanel::drawMeters (juce::Graphics& g)
         // name + peak hold
         const juce::Rectangle<int> head (simple ? (s == kT ? soloT.getX() - 4 : soloN.getX() - 2) : clipBox[s].getCentreX() - getWidth() / 4 + 2, 6,
                                          simple ? soloT.getWidth() + 6 : getWidth() / 2 - 4, simple ? 26 : 20);
-        g.setFont (uiFont (simple ? 20.0f : 15.0f, true));
+        g.setFont (uiFont (simple ? 18.0f : kTextEm, true));
         g.setColour (col);
         drawLine (g, simple ? (s == kT ? "Transient" : "Tonal") : (s == kT ? "TRANSIENT" : "TONAL"), head, juce::Justification::centred);
         const auto number = head.translated (0, simple ? 26 : 21);
-        g.setFont (uiFont (simple ? 20.0f : 15.0f, true));
+        g.setFont (uiFont (simple ? 20.0f : kTextEm, true));
         g.setColour (p.text);
         if (hold[s] > 0.0f)                     // over: a filled box, not to be missed (the lamp stays until it is clicked)
         {
             g.setColour (p.meterClip);
-            g.fillRoundedRectangle (number.withSizeKeepingCentre (simple ? 64 : 52, simple ? 24 : 20).toFloat(), 3.0f);
+            g.fillRoundedRectangle (number.withSizeKeepingCentre (simple ? 66 : 54, simple ? 25 : 20).toFloat(), 3.0f);
             g.setColour (inkOn (p.meterClip));
         }
         drawLine (g, hold[s] <= -99.0f ? juce::String ("-inf") : juce::String (hold[s], 1), number, juce::Justification::centred);

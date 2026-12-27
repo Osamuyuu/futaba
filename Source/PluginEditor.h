@@ -59,7 +59,7 @@ public:
     TextLabel splitLabel, sourceLabel, sourceCaption, sepLabel, decayLabel, smoothLabel, hintLabel, latencyLabel, versionLabel;
     std::function<void (float)> onScaleChanged;
 
-    static constexpr int kHeaderH = 46, kHintH = 30, kSwitchW = 146, kGearW = 34;
+    static constexpr int kHeaderH = 54, kHintH = 34, kSwitchW = 146, kGearW = 36, kSplitH = 38;
 
 private:
     void timerCallback() override;
@@ -70,6 +70,7 @@ private:
     void layoutFull();
     int cornerWidth() const;
     void showHidden();
+    void placeListenMark();
     void refreshPresetBox();
     void refreshHistory();                            // Undo and Redo: lit while there is something to take back
     void tell (const juce::String&);                  // something that went wrong: in the hint bar for some seconds

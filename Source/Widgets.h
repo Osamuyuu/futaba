@@ -88,6 +88,9 @@ public:
     void mouseDown (const juce::MouseEvent& e) override { if (auto* p = getParentComponent()) p->mouseDown (e.getEventRelativeTo (p)); }
 };
 
+/** A name or a caption says what the control says that it belongs to. */
+void copyHint (juce::Component& to, const juce::Component& from);
+
 /** Opens a pop-up menu at the target (or at the mouse) in the target's look. A menu is a window of its own: shown the
     plain way it comes up in JUCE's default colours and font. */
 void showMenu (juce::PopupMenu, juce::Component& target, std::function<void (int)> chosen, bool atMouse = false);
@@ -141,7 +144,8 @@ private:
     void beginGesture();
     void moveFrom (float norm, float partnerNorm, float delta);        // inside a gesture
     void setBoth (float value, float partnerValue);                    // a complete change
-    juce::Font getFont (bool two) const;
+    juce::Font getFont() const { return uiFont (fontHeight, tint != Tint::Neutral || fontHeight > 15.0f); }
+    bool isTwo() const;                                                // the partner has another value
 
     juce::RangedAudioParameter* param = nullptr;
     juce::RangedAudioParameter* partner = nullptr;
@@ -150,7 +154,7 @@ private:
     std::unique_ptr<juce::ParameterAttachment> partnerAttachment;
     Tint tint;
     bool compact = false, dimmed = false, dragging = false;
-    float fontHeight = 15.0f;
+    float fontHeight = kTextEm;
     float startNorm = 0.0f, startPartner = 0.0f, startPx = 0.0f, lastPx = 0.0f;    // of the drag since Ctrl was last pressed or let go
     bool dragFine = false;
     WheelRun wheel;
@@ -179,6 +183,7 @@ public:
     void setFontHeight (float h) { t.setFontHeight (h); n.setFontHeight (h); }
     void setGripWidth (int w) { gripWidth = w; resized(); }   // 0: by the width of the whole
     void describe (const juce::String& what);                 // hint bar text: what this pair controls
+    const juce::String& getDescription() const noexcept { return description; }
     juce::Rectangle<int> getGripBounds() const noexcept { return grip; }
     void dragLinked (float deltaNorm);                        // from the values at the last beginLinked()
     void beginLinked();
@@ -187,6 +192,7 @@ public:
 
 private:
     juce::AudioProcessor& processor;
+    juce::String description;
     juce::Rectangle<int> grip;
     int gripWidth = 0;
     float startT = 0.0f, startN = 0.0f, startPx = 0.0f, lastPx = 0.0f;
@@ -216,10 +222,10 @@ private:
     juce::AudioParameterChoice* param = nullptr;
     juce::ParameterAttachment attachment;
     juce::StringArray shortNames;
-    float fontHeight = 15.0f;
+    float fontHeight = kTextEm;
     bool isBold = false, dimmed = false;
 
-    int textRoom() const { return getWidth() - 6 - (hasArrow() ? juce::roundToInt (fontHeight * 0.75f) : 0); }
+    int textRoom() const { return getWidth() - 6 - (hasArrow() ? juce::roundToInt (fontHeight) : 0); }
     bool hasArrow() const { return getWidth() >= 64; }
 };
 
@@ -303,7 +309,7 @@ private:
 class TextLabel : public juce::Component
 {
 public:
-    TextLabel (const juce::String& t = {}, float size = 14.5f, bool bold = true, juce::Justification j = juce::Justification::centredLeft)
+    TextLabel (const juce::String& t = {}, float size = kTextEm, bool bold = true, juce::Justification j = juce::Justification::centredLeft)
         : text (t), fontSize (size), isBold (bold), just (j) {}
     void paint (juce::Graphics&) override;
     void setText (const juce::String& t) { if (t != text) { text = t; repaint(); } }

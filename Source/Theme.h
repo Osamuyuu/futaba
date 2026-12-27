@@ -24,6 +24,7 @@ struct Palette
     juce::Colour knobTrack, knobTop, knobBottom, knobRim, knobPointer, knobShadow;
     juce::Colour sliderThumb, sliderThumbRim;
     juce::Colour buttonOn, buttonOnText, bypassOn;
+    juce::Colour listenOn;             // "LISTEN: DELTA": red under white letters in both themes
     juce::Colour popupBg, popupHighlight, popupHighlightText, editorBg;
     juce::Colour thresh, threshText;
     juce::Colour reduction, reductionText;

@@ -43,6 +43,8 @@ static ThemeId savedTheme()
     return ThemeManager::getSettingsFile().loadFileAsString().contains ("val=\"" + String (themeName (ThemeId::Dark)) + "\"") ? ThemeId::Dark : ThemeId::Sakura;
 }
 
+constexpr float kMacWider = 1.12f;           // how much wider a text may be in the font of another system
+
 static int picturesNotWritten = 0;
 static void savePng (Component& c, const File& f, float scale = 1.0f)
 {
@@ -745,7 +747,7 @@ struct ViewTests
         press (w, v.listenMark);
         wait (20);
         w.tick();
-        check1 ("  all of them at once: \"" + all + "\", one click ends them all", all == "TRACKING +4" && listeningModes (w.proc).isEmpty() && ! v.listenMark.isVisible());
+        check1 ("  all of them at once: \"" + all + "\", one click ends them all", all == "TRACKING BYPASS +4" && listeningModes (w.proc).isEmpty() && ! v.listenMark.isVisible());
     }
 
     //------------------------------------------------------------------------------------------------ 5) what was reported of the window
@@ -1435,7 +1437,9 @@ struct ViewTests
         return false;
     }
 
-    /** Every text of the window: large enough for what it is, and clear enough against what is behind it. */
+    /** Every text of the window: large enough for what it is (in em px at 100 %), and clear enough against what is behind it.
+        Simple: names of controls 18 bold, values 20 bold, captions and the bar at the bottom 15, everything else 13.
+        Full: names and values 14, the bar 15, the values of the band table and everything else 12.5. */
     void measure (Window& w, const String& name)
     {
         auto& v = w.view();
@@ -1459,16 +1463,28 @@ struct ViewTests
             const bool grey = c != nullptr && (! c->isEnabled() || (f != nullptr && f->isDimmed()) || (list != nullptr && list->isDimmed()));
             const bool elsewhere = v.plot.getBounds().contains (place) || v.presetBox.getBounds().contains (place) || v.versionLabel.getBounds().contains (place)
                                 || t.text.containsOnly ("+-.0123456789<>");
-            float height = simple ? 14.0f : v.plot.getBounds().contains (place) ? 13.0f : 14.0f;
+            const bool headerButton = place.getY() < MainView::kHeaderH && dynamic_cast<Button*> (c) != nullptr && list == nullptr;
+            float height = simple ? 13.0f : 12.5f;
             bool bold = false;
-            if (v.hintLabel.getBounds().contains (place))  height = 15.0f;
-            else if (f != nullptr || list != nullptr)      { height = simple ? 20.0f : 14.0f; bold = simple; smallestValue = jmin (smallestValue, t.height); }
-            else if (simple && ! elsewhere)
+            if (v.listenMark.isVisible() && v.listenMark.getBounds().contains (place)) { height = 15.0f; bold = true; }
+            else if (v.hintLabel.getBounds().contains (place)) height = 15.0f;
+            else if (f != nullptr || list != nullptr)
             {
-                const bool caption = isKorean (t.text) || v.listenMark.getBounds().contains (place);
-                height = caption ? (v.listenMark.getBounds().contains (place) ? 14.0f : 15.0f) : 18.0f;
+                height = simple ? 20.0f : v.bands.getBounds().contains (place) ? 12.5f : 14.0f;
+                bold = simple;
+                smallestValue = jmin (smallestValue, t.height);
+            }
+            else if (simple && ! elsewhere && ! headerButton)
+            {
+                const bool caption = isKorean (t.text);
+                height = caption ? 15.0f : 18.0f;
                 bold = ! caption;
                 if (! caption) smallestName = jmin (smallestName, t.height);
+            }
+            else if (! simple && ! elsewhere && t.text != "GAIN CHANGE" && ! v.latencyLabel.getBounds().contains (place))
+            {
+                height = 14.0f;
+                smallestName = jmin (smallestName, t.height);
             }
             smallest = jmin (smallest, t.height);
             (grey ? lowestGrey : lowest) = jmin (grey ? lowestGrey : lowest, t.contrast);
@@ -1477,8 +1493,8 @@ struct ViewTests
             if (t.contrast < (grey ? 3.0 : 4.5))                 bad.add ("faint: " + probe::describe (t));
         }
         const auto over = probe::collisions (s);
-        say ("    " + name + ": " + String ((int) s.texts.size()) + " texts, smallest " + String (smallest, 1) + " px (values " + String (smallestValue, 1)
-             + (simple ? ", names " + String (smallestName, 1) : String()) + "), lowest contrast " + String (lowest, 2) + ":1, of the " + String (greyed)
+        say ("    " + name + ": " + String ((int) s.texts.size()) + " texts, smallest " + String (smallest, 1) + " em px (values " + String (smallestValue, 1)
+             + ", names " + String (smallestName, 1) + "), lowest contrast " + String (lowest, 2) + ":1, of the " + String (greyed)
              + " greyed ones " + String (lowestGrey, 2) + ":1");
         for (auto& b : bad) say ("      " + b);
         for (auto& b : over) say ("      " + b);
@@ -1647,7 +1663,7 @@ struct ViewTests
             auto look = [&] (const String& t)
             {
                 ++seen;
-                const float width = jmax (textWidth (font, keyNames (t, true)), textWidth (font, t));
+                const float width = kMacWider * jmax (textWidth (font, keyNames (t, true)), textWidth (font, t));
                 widest = jmax (widest, width);
                 if (width > room) { ++tooLong; say ("    too long (" + String (width, 0) + " of " + String (room, 0) + " px): " + t); }
             };
@@ -1668,8 +1684,40 @@ struct ViewTests
             }
             plot.mouseExit (at (plot, {}, {}, 0, false, 0));
             look (v.hintFor (nullptr));
-            check (String (simple ? "Simple" : "Full") + ": hints wider than the bar of the smallest window (of " + String (seen) + ", the widest " + String (widest, 0) + " of "
+            check (String (simple ? "Simple" : "Full") + ": hints wider than the bar of the smallest window, in a font 12 % wider (of " + String (seen) + ", the widest " + String (widest, 0) + " of "
                        + String (room, 0) + " px)", (float) tooLong, 0.0f, 0.0f);
+        }
+    }
+
+    /** The font of the window: as large as it says, its capital letters in the middle of the line. */
+    void theFont()
+    {
+        for (const bool bold : { false, true })
+        {
+            auto middle = [] (const Font& font)        // of a capital letter, off the middle of its line, in font sizes
+            {
+                Image im (Image::ARGB, 200, 200, true, SoftwareImageType());
+                {
+                    Graphics g (im);
+                    g.setColour (Colours::white);
+                    g.setFont (font);
+                    drawLine (g, "H", juce::Rectangle<float> (0.0f, 0.0f, 200.0f, 200.0f), Justification::centred);
+                }
+                const Image::BitmapData px (im, Image::BitmapData::readOnly);
+                int top = 200, bottom = 0;
+                for (int y = 0; y < 200; ++y)
+                    for (int x = 0; x < 200; ++x)
+                        if (px.getPixelColour (x, y).getAlpha() > 127) { top = jmin (top, y); bottom = jmax (bottom, y + 1); }
+                return (0.5f * (float) (top + bottom) - 100.0f) / font.getHeightInPoints();
+            };
+            const Font used (uiFont (100.0f, bold));
+            const Font centred (centredOnCapitals (FontOptions (uiTypefaceName(), 100.0f, bold ? Font::bold : Font::plain)).withPointHeight (100.0f));
+            check (String (bold ? "bold" : "plain") + ": uiFont (100) has 100 em px", used.getHeightInPoints(), 100.0f, 0.01f);
+            check ("  centred on its capital letters: their middle off the middle of the line (as it comes: " + String (middle (used), 3) + ")", middle (centred), 0.0f, 0.012f);
+            check ("  and as large as before", centred.getHeightInPoints(), 100.0f, 0.01f);
+           #if JUCE_MAC
+            check ("  the window's font", middle (used), 0.0f, 0.012f);
+           #endif
         }
     }
 
@@ -1760,6 +1808,7 @@ struct ViewTests
         findings();
         habits();
         numbers();
+        theFont();
         everySize();
         atRest();
         pictures();
@@ -1912,7 +1961,7 @@ int main (int mainArgc, char* mainArgv[])
         check1 ("first open: preset reads None", view.presetBox.getText() == "None");
         check1 ("hint bar: default text", view.hintLabel.getText().isNotEmpty());
         check1 ("hint bar: a control's text", view.hintFor (&view.sepField).contains ("Transient Separation"));
-        check1 ("latency shown", view.latencyLabel.getText().contains ("3584"));
+        check1 ("latency shown: \"" + view.latencyLabel.getText() + "\", its hint has the samples", view.latencyLabel.getText() == "Latency 74.7 ms" && view.hintFor (&view.latencyLabel).contains ("3584"));
     }
 
     // ================================================================ 2) plot: create, move, split, join
@@ -3101,7 +3150,7 @@ int main (int mainArgc, char* mainArgv[])
         // hint bar: Mac key names, and every hint fits the bar at the smallest window (nothing cut off)
         {
             check1 ("hints name Cmd / Option on a Mac", keyNames ("Ctrl+Alt+drag", true) == "Cmd+Option+drag" && keyNames ("Ctrl+Alt+drag", false) == "Ctrl+Alt+drag");
-            const float room = (float) (FxAudioProcessorEditor::kMinW - 30 - 230);
+            const float room = (float) (view.hintLabel.getWidth() - view.getWidth() + FxAudioProcessorEditor::kMinW);
             const auto font = view.hintLabel.getFont();
             int tooLong = 0, seen = 0;
             std::function<void (Component&)> walk = [&] (Component& c)
@@ -3110,7 +3159,7 @@ int main (int mainArgc, char* mainArgv[])
                 {
                     ++seen;
                     const auto t = c.getProperties()["hint"].toString();
-                    const float w = jmax (GlyphArrangement::getStringWidth (font, keyNames (t, true)), GlyphArrangement::getStringWidth (font, t));
+                    const float w = kMacWider * jmax (textWidth (font, keyNames (t, true)), textWidth (font, t));
                     if (w > room) { ++tooLong; say ("    too long (" + String (w, 0) + " of " + String (room, 0) + " px): " + t); }
                 }
                 for (auto* k : c.getChildren())

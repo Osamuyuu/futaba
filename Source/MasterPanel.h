@@ -14,10 +14,14 @@ public:
     explicit GlobalDynPanel (FxAudioProcessor&);
     void paint (juce::Graphics&) override;
     void resized() override;
-    static constexpr int kWidth = 276, kHeight = 232;
+    static constexpr int kWidth = 284, kHeight = 236;
 
     ChoiceButton routing, key;
     PairField thresh, knee, ratio, attack, release;
+
+private:
+    static constexpr int kTop = 32, kRow = 28;
+    HintArea nameHints[7];
 };
 
 /** Right-hand column: Transient / Tonal meters, master controls, the three bypasses. */
@@ -67,6 +71,7 @@ private:
     bool clipped[2] {}, matchValid = false;
     float matchDb = 0.0f;
     juce::Rectangle<int> meterArea, clipBox[2], rows[9], simpleNames[2];
+    HintArea meterHint, lampHints[2], nameHints[5];
 };
 
 } // namespace fx

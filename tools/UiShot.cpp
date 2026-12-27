@@ -147,7 +147,9 @@ struct ViewTests
     void check1 (const String& what, bool ok) { check (what, ok ? 1.0f : 0.0f, 1.0f, 0.0f); }
 
     static void wait (int ms) { MessageManager::getInstance()->runDispatchLoopUntil (ms); }
-    static ThemeManager& theme() { return *SharedResourcePointer<ThemeManager>(); }      // (an open window keeps it alive)
+    /** Held for as long as the statement it is used in: without an open window nothing else keeps it (what is set is in the
+        settings file then, where the next window finds it). */
+    static SharedResourcePointer<ThemeManager> theme() { return {}; }
 
     //------------------------------------------------------------------------------------------------ an instance and its window
     struct Window
@@ -271,7 +273,7 @@ struct ViewTests
         {
             Window a, b;
             auto &v = a.view();
-            check1 ("no settings file yet: the Simple view", theme().isSimple() && v.strip.isVisible() && ! v.bands.isVisible() && ! file.existsAsFile());
+            check1 ("no settings file yet: the Simple view", theme()->isSimple() && v.strip.isVisible() && ! v.bands.isVisible() && ! file.existsAsFile());
             const auto place = v.viewSwitch.getBounds(), gear = v.gearButton.getBounds(), size = a.ed().getBounds();
             check1 ("  the switch is directly left of the gear", place.getRight() < gear.getX() && gear.getX() - place.getRight() < 12 && place.getY() == gear.getY());
 
@@ -283,7 +285,7 @@ struct ViewTests
             a.proc.getStateInformation (before);
             const auto values = a.values();
             press (a, v.viewSwitch.full);
-            check1 ("Full clicked: every control is there", ! v.strip.isVisible() && v.bands.isVisible() && v.maskButton.isVisible() && v.master.delta.isVisible() && ! theme().isSimple());
+            check1 ("Full clicked: every control is there", ! v.strip.isVisible() && v.bands.isVisible() && v.maskButton.isVisible() && v.master.delta.isVisible() && ! theme()->isSimple());
             check1 ("  the switch, the gear and the window are where they were", v.viewSwitch.getBounds() == place && v.gearButton.getBounds() == gear && a.ed().getBounds() == size);
             check1 ("  the other open window followed", ! b.view().strip.isVisible() && b.view().bands.isVisible());
             check1 ("  saved", file.loadFileAsString().contains ("full"));
@@ -300,22 +302,22 @@ struct ViewTests
         }
         {
             Window a;
-            check1 ("every window closed, one opened: the Full view is remembered", ! theme().isSimple() && a.view().bands.isVisible());
-            theme().setTheme (ThemeId::Dark);
-            theme().setScale (1.25f);
-            theme().setSimple (true);
+            check1 ("every window closed, one opened: the Full view is remembered", ! theme()->isSimple() && a.view().bands.isVisible());
+            theme()->setTheme (ThemeId::Dark);
+            theme()->setScale (1.25f);
+            theme()->setSimple (true);
         }
         {
             Window a;
-            check1 ("the view, the theme and the scale are kept beside each other", theme().isSimple() && currentTheme() == ThemeId::Dark && std::abs (theme().getScale() - 1.25f) < 0.001f);
-            theme().setTheme (ThemeId::Sakura);
-            theme().setScale (1.0f);
+            check1 ("the view, the theme and the scale are kept beside each other", theme()->isSimple() && currentTheme() == ThemeId::Dark && std::abs (theme()->getScale() - 1.25f) < 0.001f);
+            theme()->setTheme (ThemeId::Sakura);
+            theme()->setScale (1.0f);
         }
         for (const auto* text : { "", "<PROPERTIES><VALUE name=\"view\" va", "\x01\x02 no settings at all", "<PROPERTIES><VALUE name=\"view\" val=\"sideways\"/></PROPERTIES>" })
         {
             file.replaceWithText (String::fromUTF8 (text));
             Window a;
-            const bool simple = theme().isSimple() && a.view().strip.isVisible();
+            const bool simple = theme()->isSimple() && a.view().strip.isVisible();
             press (a, a.view().viewSwitch.full);
             check1 ("damaged settings file (" + String (String::fromUTF8 (text).length()) + " characters): Simple; a click on Full is saved over it",
                     simple && a.view().bands.isVisible() && file.loadFileAsString().contains ("\"full\""));
@@ -323,10 +325,10 @@ struct ViewTests
         {
             Window a;
             file.setReadOnly (true);
-            theme().setSimple (true);
+            theme()->setSimple (true);
             check1 ("a settings file that cannot be written: the view changes all the same", a.view().strip.isVisible());
             file.setReadOnly (false);
-            theme().setSimple (true);
+            theme()->setSimple (true);
         }
     }
 
@@ -335,7 +337,7 @@ struct ViewTests
     {
         say ("the two views: switched with something in hand");
         auto w = std::make_unique<Window>();
-        theme().setSimple (true);
+        theme()->setSimple (true);
         showcase (*w);
         GestureLog log;
         for (auto* p : w->proc.getParameters()) p->addListener (&log);
@@ -346,13 +348,13 @@ struct ViewTests
             auto& f = *w->strip().freq;
             f.showEditor();
             if (auto* te = f.getEditor()) te->setText ("2k", false);
-            theme().setSimple (false);
+            theme()->setSimple (false);
             check1 ("a value being typed: taken over, the text box is gone", ! f.isEditing() && std::abs (w->get (2, "freq") - 2000.0f) < 1.0f && closed());
             clear();
             auto& f2 = w->view().bands.getColumn (2).gain->t;
             f2.showEditor();
             if (auto* te = f2.getEditor()) te->setText ("-7", false);
-            theme().setSimple (true);
+            theme()->setSimple (true);
             check1 ("  the same the other way round", ! f2.isEditing() && std::abs (w->get (2, "gT") + 7.0f) < 0.01f && closed());
             clear();
         }
@@ -362,7 +364,7 @@ struct ViewTests
             w->view().mouseDown (at (f, p0, p0, 1, false));
             f.mouseDrag (at (f, p1, p0, 1, true));
             const float moved = w->get (2, "gT");
-            theme().setSimple (false);
+            theme()->setSimple (false);
             check1 ("a value being dragged: the drag ends, its gesture is closed", closed() && moved > -7.0f);
             f.mouseDrag (at (f, p1 + p1, p0, 1, true));
             f.mouseUp (at (f, p1 + p1, p0, 1, true));
@@ -375,7 +377,7 @@ struct ViewTests
             const auto grip = pair.getGripBounds().getCentre().toFloat();
             pair.mouseDown (at (pair, grip, grip, 1, false));
             pair.mouseDrag (at (pair, grip.translated (0.0f, -20.0f), grip, 1, true));
-            theme().setSimple (true);
+            theme()->setSimple (true);
             pair.mouseUp (at (pair, grip.translated (0.0f, -20.0f), grip, 1, true));
             check1 ("a link grip being dragged: the same", closed());
             clear();
@@ -385,7 +387,7 @@ struct ViewTests
             const auto h = plot.handlePos (6, kT);
             plot.mouseDown (at (plot, h, h, 1, false));
             plot.mouseDrag (at (plot, h.translated (20.0f, -30.0f), h, 1, true));
-            theme().setSimple (false);
+            theme()->setSimple (false);
             const float g = w->get (6, "gT");
             const bool ended = closed();
             plot.mouseDrag (at (plot, h.translated (20.0f, -90.0f), h, 1, true));
@@ -394,28 +396,28 @@ struct ViewTests
             clear();
         }
         {
-            theme().setSimple (true);
+            theme()->setSimple (true);
             w->view().sourceButton.clicked();
             const bool open = openMenu() != nullptr;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             wait (30);
             check1 ("a list that is open: closed", open && openMenu() == nullptr);
         }
         {
             const double t0 = Time::getMillisecondCounterHiRes();
             for (int i = 0; i < 40; ++i)
-                theme().setSimple (i % 2 == 0);
+                theme()->setSimple (i % 2 == 0);
             const double each = (Time::getMillisecondCounterHiRes() - t0) / 40.0;
             check1 ("switched 40 times in a row (" + String (each, 1) + " ms each, with the settings file written)", w->view().bands.isVisible() && ! w->view().strip.isVisible());
-            theme().setSimple (true);
+            theme()->setSimple (true);
             auto& f = *w->strip().q;
             f.showEditor();
             if (auto* te = f.getEditor()) te->setText ("3", false);
             auto& n = w->strip().streams->n;
             n.mouseDown (at (n, p0, p0, 1, false));
             n.mouseDrag (at (n, p1, p0, 1, true));
-            theme().setSimple (false);
-            theme().setSimple (true);
+            theme()->setSimple (false);
+            theme()->setSimple (true);
             for (auto* p : w->proc.getParameters()) p->removeListener (&log);
             w->editor.reset();                        // (nothing may be left that comes back to it)
             wait (30);
@@ -423,7 +425,7 @@ struct ViewTests
             w->open();
             check1 ("  a window opened again is in order", w->view().strip.isVisible() && ! w->view().bands.isVisible());
         }
-        theme().setSimple (true);
+        theme()->setSimple (true);
     }
 
     //------------------------------------------------------------------------------------------------ 3) the Simple view's controls
@@ -475,7 +477,7 @@ struct ViewTests
     {
         say ("the Simple view: its controls");
         Window w;
-        theme().setSimple (true);
+        theme()->setSimple (true);
         w.play (signal, 0.5);
         auto& v = w.view();
         auto& plot = w.plot();
@@ -615,7 +617,7 @@ struct ViewTests
     {
         say ("the Simple view: what the switch says about the Full one");
         Window w;
-        theme().setSimple (true);
+        theme()->setSimple (true);
         auto& v = w.view();
         using Set = std::vector<std::pair<String, float>>;
         auto id = [] (int b, const char* what) { return pid::band (b, what); };
@@ -800,7 +802,7 @@ struct ViewTests
                 { "HP, 12 dB/oct, Q 10", [&] { w.set (0, "on", 1.0f); w.set (0, "slope", 1.0f); both (0, "freq", "freq2", 100.0f); both (0, "qT", "qN", 10.0f); }, false } };
             for (const bool simple : { true, false })
             {
-                theme().setSimple (simple);
+                theme()->setSimple (simple);
                 for (auto& c : cases)
                 {
                     if (! simple && String (c.name).startsWith ("+30"))
@@ -815,7 +817,7 @@ struct ViewTests
                     check1 ((simple ? "F5 " : "F5 Full, Zoom: ") + String (c.name) + ": the curve (" + String (top, 1) + " dB) is inside the graph (" + String (plot.rangeDb(), 0) + " dB)", top <= plot.rangeDb());
                 }
             }
-            theme().setSimple (true);
+            theme()->setSimple (true);
             none();
             w.set (0, "on", 1.0f); w.set (0, "slope", 4.0f); both (0, "freq", "freq2", 300.0f);
             w.tick(); w.tick();
@@ -828,7 +830,7 @@ struct ViewTests
             const auto stray = testRoot.getChildFile ("stray.xml");
             stray.replaceWithText ("no preset");
             Window w;
-            theme().setSimple (true);
+            theme()->setSimple (true);
             auto& v = w.view();
             w.proc.presets.load (2);
             w.tick();
@@ -853,7 +855,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             auto& side = w.view().bands.getColumn (2).panMode;
             w.set (2, "on", 1.0f);
             w.tick();
@@ -877,7 +879,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             w.proc.uiDynOpen = 1 << 3;
             w.set (3, "on", 1.0f); w.set (3, "type", (float) Peak); w.set (3, "freq", 200.0f); w.set (3, "dyn", (float) TriBoth);
             w.set (3, "rT", -24.0f); w.set (3, "rN", -24.0f); w.set (3, "thT", -80.0f); w.set (3, "thN", -80.0f);
@@ -897,7 +899,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (true);
+            theme()->setSimple (true);
             w.proc.presets.load (3);
             w.tick();
             const auto of = w.values();
@@ -921,7 +923,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             showcase (w);
             w.proc.soloBandSrc.store (TriTonal);
             w.proc.soloBand.store (2);
@@ -936,7 +938,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             auto& bands = w.view().bands;
             auto& col = bands.getColumn (2);
             const int usual = col.typeButton->getWidth();
@@ -951,7 +953,7 @@ struct ViewTests
         }
         {
             Window w, other;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             const String longName ("Drums / Overheads Left+Right (parallel)");
             other.proc.setInstanceName (longName);
             w.ed().setSize (FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH);
@@ -972,8 +974,8 @@ struct ViewTests
             for (const bool simple : { true, false })
                 for (const float scale : { 0.75f, 1.0f, 2.0f })
                 {
-                    theme().setSimple (simple);
-                    theme().setScale (scale);
+                    theme()->setSimple (simple);
+                    theme()->setScale (scale);
                     w.ed().setSize (roundToInt (FxAudioProcessorEditor::kMinW * scale), roundToInt (FxAudioProcessorEditor::kMinH * scale));
                     w.tick();
                     auto& last = simple ? w.view().versionLabel : w.view().latencyLabel;
@@ -982,12 +984,12 @@ struct ViewTests
                         if (auto* grip = dynamic_cast<ResizableCornerComponent*> (c))
                             if (end > grip->getX()) over << (simple ? " Simple" : " Full") << " " << String (scale) << " by " << String (end - grip->getX());
                 }
-            theme().setScale (1.0f);
+            theme()->setScale (1.0f);
             check1 ("F16 the corner that resizes the window lies on no text" + over, over.isEmpty());
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             w.proc.setRateAndBufferSizeDetails (384000.0, 512);
             w.proc.prepareToPlay (384000.0, 512);
             w.set (pid::anRes, 3.0f);
@@ -1029,16 +1031,16 @@ struct ViewTests
             Editor::screenForTesting() = { 0, 0, 1366, 728 };
             {
                 std::unique_ptr<AudioProcessorEditor> ed (p->createEditor());
-                theme().setScale (2.0f);
+                theme()->setScale (2.0f);
                 const bool small = ed->getWidth() <= 1366 && ed->getHeight() <= 648 && ed->getHeight() > 600;
                 check1 ("  a small screen: " + String (ed->getWidth()) + " x " + String (ed->getHeight()) + ", the stored size and the picked scale stay",
-                        small && p->uiWidth == 1500 && p->uiHeight == 900 && std::abs (theme().getScale() - 2.0f) < 0.001f);
+                        small && p->uiWidth == 1500 && p->uiHeight == 900 && std::abs (theme()->getScale() - 2.0f) < 0.001f);
             }
             Editor::screenForTesting() = { 0, 0, 5000, 5000 };
             {
                 std::unique_ptr<AudioProcessorEditor> ed (p->createEditor());
                 check1 ("  on a large one they count again: " + String (ed->getWidth()) + " x " + String (ed->getHeight()), ed->getWidth() == 3000 && ed->getHeight() == 1800);
-                theme().setScale (1.0f);
+                theme()->setScale (1.0f);
             }
             Editor::screenForTesting() = { 0, 0, 1366, 728 };
             {
@@ -1050,7 +1052,7 @@ struct ViewTests
             ThemeManager::setSettingsFileForTesting (before);
             file.deleteFile();
         }
-        theme().setSimple (true);
+        theme()->setSimple (true);
     }
 
     //------------------------------------------------------------------------------------------------ 6) habits every window of the family has
@@ -1085,7 +1087,7 @@ struct ViewTests
         for (const bool simple : { true, false })
         {
             Window w;
-            theme().setSimple (simple);
+            theme()->setSimple (simple);
             const String view (simple ? "Simple: " : "Full: ");
             for (int b = 0; b < kNumBands; ++b) w.set (b, "on", 1.0f);
             for (int b = 1; b <= 6; ++b) { w.set (b, "type", (float) Peak); w.set (b, "dyn", (float) TriBoth); }
@@ -1188,11 +1190,11 @@ struct ViewTests
                     const int panel = w.proc.uiPanel, zoom = w.proc.uiZoom, slot = w.proc.getActiveSlot(), chosen = w.plot().getChosen(), preset = w.proc.presets.getCurrentIndex(), open = w.proc.uiDynOpen;
                     pressWith (*b, button);
                     if (w.values() != values || openMenu() != nullptr || panel != w.proc.uiPanel || zoom != w.proc.uiZoom || slot != w.proc.getActiveSlot() || chosen != w.plot().getChosen()
-                        || preset != w.proc.presets.getCurrentIndex() || open != w.proc.uiDynOpen || theme().isSimple() != simple)
+                        || preset != w.proc.presets.getCurrentIndex() || open != w.proc.uiDynOpen || theme()->isSimple() != simple)
                     {
                         changed << " " << (b->getButtonText().isNotEmpty() ? b->getButtonText() : b->getName());
                         PopupMenu::dismissAllActiveMenus();
-                        theme().setSimple (simple);
+                        theme()->setSimple (simple);
                     }
                     ++pressed;
                 }
@@ -1209,7 +1211,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             showcase (w);
             auto& plot = w.plot();
             const auto empty = Point<float> (plot.xForFreq (900.0f), plot.yForGain (10.0f));
@@ -1245,7 +1247,7 @@ struct ViewTests
         // ---- a pause ends a run of wheel steps
         {
             Window w;
-            theme().setSimple (true);
+            theme()->setSimple (true);
             showcase (w);
             auto& f = w.strip().streams->t;
             auto& plot = w.plot();
@@ -1270,7 +1272,7 @@ struct ViewTests
         // ---- the meters
         {
             Window w;
-            theme().setSimple (true);
+            theme()->setSimple (true);
             auto shown = [&]
             {
                 const auto s = probe::shoot (w.view().master);
@@ -1292,7 +1294,7 @@ struct ViewTests
         }
         {
             Window w;
-            theme().setSimple (false);
+            theme()->setSimple (false);
             for (const double gap : { 380.0, 750.0 })
             {
                 float lowest = 0.0f;
@@ -1321,7 +1323,7 @@ struct ViewTests
             {
                 Window w;
                 auto& m = w.view().master;
-                theme().setSimple (true);
+                theme()->setSimple (true);
                 w.set (pid::bypass, bypassed ? 1.0f : 0.0f);
                 if (bypassed) { w.set (pid::outT, -30.0f); w.set (pid::outN, -30.0f); }
                 auto play = [&] (float level)
@@ -1359,23 +1361,23 @@ struct ViewTests
             ThemeManager::setSettingsFileForTesting (file);
             {
                 Window w;
-                theme().setTheme (ThemeId::Dark);
-                theme().setScale (1.25f);
-                theme().setSimple (false);
+                theme()->setTheme (ThemeId::Dark);
+                theme()->setScale (1.25f);
+                theme()->setSimple (false);
                 file.replaceWithText ("<PROPERTIES><VALUE name=\"th");              // somebody else is writing it
-                theme().setSimple (true);
-                check1 ("a settings file that could not be read for once: nothing changes on the screen", currentTheme() == ThemeId::Dark && std::abs (theme().getScale() - 1.25f) < 0.001f);
+                theme()->setSimple (true);
+                check1 ("a settings file that could not be read for once: nothing changes on the screen", currentTheme() == ThemeId::Dark && std::abs (theme()->getScale() - 1.25f) < 0.001f);
             }
             {
                 Window w;
-                check1 ("  and the next choice does not lose the others", theme().isSimple() && currentTheme() == ThemeId::Dark && std::abs (theme().getScale() - 1.25f) < 0.001f);
+                check1 ("  and the next choice does not lose the others", theme()->isSimple() && currentTheme() == ThemeId::Dark && std::abs (theme()->getScale() - 1.25f) < 0.001f);
             }
             for (const auto* text : { "nan", "inf", "-1", "nonsense", "1e30" })
             {
                 file.replaceWithText ("<PROPERTIES><VALUE name=\"scale\" val=\"" + String (text) + "\"/></PROPERTIES>");
                 Window w;
-                check1 ("  a scale of \"" + String (text) + "\" in it: " + String (theme().getScale(), 2) + ", " + String (w.ed().getWidth()) + " x " + String (w.ed().getHeight()),
-                        std::isfinite (theme().getScale()) && theme().getScale() >= 0.75f && theme().getScale() <= 2.0f && w.ed().getWidth() >= 800 && w.ed().getWidth() <= 2 * 1240);
+                check1 ("  a scale of \"" + String (text) + "\" in it: " + String (theme()->getScale(), 2) + ", " + String (w.ed().getWidth()) + " x " + String (w.ed().getHeight()),
+                        std::isfinite (theme()->getScale()) && theme()->getScale() >= 0.75f && theme()->getScale() <= 2.0f && w.ed().getWidth() >= 800 && w.ed().getWidth() <= 2 * 1240);
             }
             ThemeManager::setSettingsFileForTesting (usual);
             file.deleteFile();
@@ -1384,9 +1386,9 @@ struct ViewTests
         // ---- Copy
         {
             Window w;
-            theme().setTheme (ThemeId::Sakura);
-            theme().setScale (1.0f);
-            theme().setSimple (false);
+            theme()->setTheme (ThemeId::Sakura);
+            theme()->setScale (1.0f);
+            theme()->setSimple (false);
             auto& v = w.view();
             v.bButton.onClick();                      // (into a slot that was never used nothing is copied that Undo could take back)
             w.set (2, "on", 1.0f);
@@ -1403,7 +1405,7 @@ struct ViewTests
         for (const bool simple : { true, false })
         {
             Window w;
-            theme().setSimple (simple);
+            theme()->setSimple (simple);
             w.proc.uiDynOpen = 1 << 3;
             w.proc.uiGdOpen = true;
             w.set (pid::maskOn, 1.0f);
@@ -1438,7 +1440,7 @@ struct ViewTests
                     if (c->isVisible()) look ("mask strip " + String (c->getParentComponent()->getIndexOfChildComponent (c)), v.getLocalArea (c, c->getLocalBounds()).getCentre());
             check1 (String (simple ? "Simple" : "Full") + ": every control, caption, lamp and meter says what it is (" + String (seen) + "). Without a hint: " + none.joinIntoString (", "), seen > 20 && none.isEmpty());
         }
-        theme().setSimple (true);
+        theme()->setSimple (true);
     }
 
     //------------------------------------------------------------------------------------------------ 5) the numbers
@@ -1556,8 +1558,8 @@ struct ViewTests
         for (const bool simple : { true, false })
             for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
             {
-                theme().setSimple (simple);
-                theme().setTheme (id);
+                theme()->setSimple (simple);
+                theme()->setTheme (id);
                 w.proc.presets.load (0);
                 StringArray bad;
                 double lowest = 99.0;
@@ -1598,7 +1600,7 @@ struct ViewTests
                             + String (lowest, 2) + ":1) " + bad.joinIntoString (", "),
                         looked > 60 && bad.isEmpty());
             }
-        theme().setTheme (ThemeId::Sakura);
+        theme()->setTheme (ThemeId::Sakura);
     }
 
     void numbers()
@@ -1609,8 +1611,8 @@ struct ViewTests
             for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
             {
                 const String name = String (simple ? "Simple, " : "Full, ") + (id == ThemeId::Dark ? "Dark" : "Sakura");
-                theme().setSimple (simple);
-                theme().setTheme (id);
+                theme()->setSimple (simple);
+                theme()->setTheme (id);
                 w.proc.presets.load (0);
                 for (auto* reset : { &pid::bypass, &pid::solo, &pid::delta, &pid::phase, &pid::eqbyp, &pid::outT, &pid::outN, &pid::mpT, &pid::mpN }) w.set (*reset, 0.0f);
                 w.set (pid::sclT, 100.0f); w.set (pid::sclN, 100.0f);
@@ -1667,7 +1669,7 @@ struct ViewTests
                 for (auto& b : bad) say ("      " + b);
                 check (name + ": its lists, texts too small, too faint or cut off (of " + String (texts) + ")", (float) bad.size(), 0.0f, 0.0f);
             }
-        theme().setTheme (ThemeId::Sakura);
+        theme()->setTheme (ThemeId::Sakura);
     }
 
     //------------------------------------------------------------------------------------------------ 5b) every size
@@ -1678,7 +1680,7 @@ struct ViewTests
         const Point<int> sizes[] = { { FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH }, { 1240, 780 }, { FxAudioProcessorEditor::kMaxW, FxAudioProcessorEditor::kMaxH } };
         for (const bool simple : { true, false })
         {
-            theme().setSimple (simple);
+            theme()->setSimple (simple);
             StringArray bad;
             int looked = 0;
             for (const float scale : { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f })
@@ -1686,14 +1688,14 @@ struct ViewTests
                 {
                     if (size.x > 1240 && scale != 1.0f)
                         continue;
-                    theme().setScale (scale);
+                    theme()->setScale (scale);
                     w.ed().setSize (roundToInt ((float) size.x * scale), roundToInt ((float) size.y * scale));
                     crowded (w, 3);
                     for (auto& b : probe::collisions (probe::shoot (w.ed(), 1.0f, scale)))
                         bad.add (String (size.x) + "x" + String (size.y) + " at " + String (roundToInt (scale * 100.0f)) + " %: " + b);
                     ++looked;
                 }
-            theme().setScale (1.0f);
+            theme()->setScale (1.0f);
             w.ed().setSize (sizes[0].x, sizes[0].y);
             if (simple)
                 for (int b = 0; b < kNumBands; ++b)
@@ -1716,7 +1718,7 @@ struct ViewTests
         // the hint bar has room for every hint, in the view where it is shown
         for (const bool simple : { true, false })
         {
-            theme().setSimple (simple);
+            theme()->setSimple (simple);
             w.ed().setSize (sizes[0].x, sizes[0].y);
             showcase (w);
             auto& v = w.view();
@@ -1791,7 +1793,7 @@ struct ViewTests
         Window w;
         for (const bool simple : { true, false })
         {
-            theme().setSimple (simple);
+            theme()->setSimple (simple);
             showcase (w);
             w.play (signal, 0.3);
             wait (300);
@@ -1816,7 +1818,7 @@ struct ViewTests
             for (int i = 0; i < 10; ++i) probe::shoot (w.plot());
             say ("    (drawing the graph " + String ((Time::getMillisecondCounterHiRes() - t0) / 20.0, 1) + " ms)");
         }
-        theme().setSimple (true);
+        theme()->setSimple (true);
     }
 
     //------------------------------------------------------------------------------------------------ 7) pictures
@@ -1826,8 +1828,8 @@ struct ViewTests
         for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
         {
             const String name = id == ThemeId::Dark ? "dark" : "sakura";
-            theme().setTheme (id);
-            theme().setSimple (true);
+            theme()->setTheme (id);
+            theme()->setSimple (true);
             {
                 Window fresh;                          // what somebody sees who has just put it on a track
                 fresh.play (signal, 2.0, 0.5f);
@@ -1835,14 +1837,14 @@ struct ViewTests
             }
             for (const bool simple : { true, false })
             {
-                theme().setSimple (simple);
+                theme()->setSimple (simple);
                 showcase (w);
                 w.play (signal, 3.0, 0.5f);
                 for (const float scale : { 1.0f, 2.0f })
                     savePng (w.ed(), File (prefix + (simple ? "_simple_" : "_full_") + name + (scale > 1.0f ? "_200" : "") + ".png"), scale);
             }
             // the Simple view while something is set, and heard, that only the Full one shows
-            theme().setSimple (true);
+            theme()->setSimple (true);
             w.set (4, "dyn", (float) TriBoth); w.set (4, "rT", -6.0f); w.set (4, "rN", -6.0f);
             w.set (pid::sclT, 80.0f); w.set (pid::sclN, 80.0f); w.set (pid::delta, 1.0f);
             w.play (signal, 1.0, 0.5f);
@@ -1853,7 +1855,7 @@ struct ViewTests
             w.ed().setSize (FxAudioProcessorEditor::kMinW, FxAudioProcessorEditor::kMinH);
             for (const bool simple : { true, false })
             {
-                theme().setSimple (simple);
+                theme()->setSimple (simple);
                 w.play (signal, 1.0, 0.5f);
                 savePng (w.ed(), File (prefix + (simple ? "_simple_smallest_" : "_full_smallest_") + name + ".png"));
             }
@@ -1864,8 +1866,8 @@ struct ViewTests
             }
             w.ed().setSize (size.getWidth(), size.getHeight());
         }
-        theme().setTheme (ThemeId::Sakura);
-        theme().setSimple (true);
+        theme()->setTheme (ThemeId::Sakura);
+        theme()->setSimple (true);
     }
 
     int run()

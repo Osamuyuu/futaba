@@ -1793,6 +1793,11 @@ struct ViewTests
                 w.play (signal, 1.0, 0.5f);
                 savePng (w.ed(), File (prefix + (simple ? "_simple_smallest_" : "_full_smallest_") + name + ".png"));
             }
+            {
+                Window saving;
+                saving.view().saveMenuChosen (2);
+                savePng (saving.ed(), File (prefix + "_save_as_" + name + ".png"));
+            }
             w.ed().setSize (size.getWidth(), size.getHeight());
         }
         theme().setTheme (ThemeId::Sakura);

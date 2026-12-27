@@ -67,7 +67,8 @@ private:
     FxAudioProcessor& proc;
     std::vector<std::unique_ptr<BandColumn>> columns;
     struct Row { juce::String name; bool display; };         // display: something to read, not to set
-    std::vector<Row> rows;
+    std::vector<Row> rowNames;
+    int rowsFor = -1;                                        // which of the layouts they are for
     HintArea rowHints[10];
 };
 

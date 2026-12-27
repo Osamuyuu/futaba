@@ -238,7 +238,7 @@ void MasterPanel::refresh()
     tracking.setColour (juce::TextButton::buttonColourId, trk ? p.bypassOn : p.field);
     tracking.setColour (juce::TextButton::textColourOffId, trk ? inkOn (p.bypassOn) : p.text);
     bypass.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);
-    delta.setColour (juce::TextButton::buttonOnColourId, p.bypassOn);       // not the normal output: must stand out
+    delta.setColour (juce::TextButton::buttonOnColourId, p.listenOn);       // not the normal output: as the mark in the Simple view
     // a solo leaves only part of the output: the difference would not be the EQ's
     const bool canMatch = matchValid && solo == 0 && proc.soloBand.load() < 0;
     matchButton.setEnabled (canMatch);

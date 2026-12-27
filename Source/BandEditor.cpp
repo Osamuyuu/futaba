@@ -421,16 +421,20 @@ void BandEditor::refresh()
 void BandEditor::nameRows()
 {
     const bool pan = proc.uiPanel == 1 && proc.isStereo(), dyn = ! pan && (proc.uiDynOpen & 0x7e) != 0;
-    rows.clear();
+    const int layout = proc.uiCollapsed ? 0 : 1 + (pan ? 1 : 0) + (dyn ? 2 : 0);
+    if (layout == rowsFor)
+        return;
+    rowsFor = layout;
+    rowNames.clear();
     if (! proc.uiCollapsed)
     {
         int y = kHeaderH + kRowH;
         auto row = [&] (const char* name, const juce::String& hint, int height = kRowH)
         {
-            auto& area = rowHints[rows.size()];
+            auto& area = rowHints[rowNames.size()];
             area.setBounds (4, y, kMargin - 12, height);
             setHint (area, hint);
-            rows.push_back ({ name, height != kRowH });
+            rowNames.push_back ({ name, height != kRowH });
             y += height;
         };
         auto& c = *columns[1];
@@ -459,7 +463,7 @@ void BandEditor::nameRows()
         }
     }
     for (size_t i = 0; i < 10; ++i)
-        rowHints[i].setVisible (i < rows.size());
+        rowHints[i].setVisible (i < rowNames.size());
 }
 
 void BandEditor::resized()
@@ -495,10 +499,10 @@ void BandEditor::paint (juce::Graphics& g)
     g.drawHorizontalLine (0, 0.0f, (float) getWidth());
     g.drawVerticalLine (kMargin - 1, 4.0f, (float) getHeight() - 4.0f);
     g.setColour (p.textDim);
-    for (size_t i = 0; i < rows.size(); ++i)
+    for (size_t i = 0; i < rowNames.size(); ++i)
     {
-        g.setFont (uiFont (rows[i].display ? 12.5f : kTextEm, true));
-        drawLine (g, rows[i].name, rowHints[i].getBounds(), juce::Justification::centredRight);
+        g.setFont (uiFont (rowNames[i].display ? 12.5f : kTextEm, true));
+        drawLine (g, rowNames[i].name, rowHints[i].getBounds(), juce::Justification::centredRight);
     }
 }
 

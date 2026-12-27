@@ -222,6 +222,7 @@ bool PresetManager::load (int index)
 
 bool PresetManager::step (int delta)
 {
+    refresh();                   // (another window can have saved one meanwhile)
     const int n = getNumFactory() + userFiles.size();
     int i = juce::jmax (0, currentIndex);
     for (int tries = 0; tries < n; ++tries)      // (past a file that cannot be loaded, not stuck in front of it)

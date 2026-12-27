@@ -922,6 +922,16 @@ struct ViewTests
             PresetManager::getUserDirectory().getChildFile ("Zz Fresh.xml").deleteFile();
         }
         {
+            Window a, b;
+            b.proc.presets.load (b.proc.presets.getNames().size() - 1);
+            b.tick();
+            a.view().fileChosen (3, PresetManager::getUserDirectory().getChildFile ("Zz Fresh.xml"));
+            press (b, b.view().nextButton);
+            check1 ("  and the arrow in the other window comes to it, without its list having been opened (\"" + b.proc.presets.getCurrentName() + "\")",
+                    b.proc.presets.getCurrentName() == "Zz Fresh");
+            PresetManager::getUserDirectory().getChildFile ("Zz Fresh.xml").deleteFile();
+        }
+        {
             Window w;
             theme()->setSimple (false);
             showcase (w);

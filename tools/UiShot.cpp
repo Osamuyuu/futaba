@@ -1164,6 +1164,19 @@ struct ViewTests
             w.set (2, "gN", -3.0f);
             w.tick();
             const auto values = w.values();
+            // Straight to the button, without the drag of click(): as soon as it is dragged JUCE asks where the real mouse is,
+            // which off screen is nowhere, and lets the button go. The left one first: it has to press, or nothing is shown here.
+            auto pressWith = [&] (Component& b, int mods)
+            {
+                const auto c = b.getLocalBounds().getCentre().toFloat();
+                b.mouseDown (at (b, c, c, 1, false, mods));
+                b.mouseUp (at (b, c, c, 1, false, mods));
+                wait (15);
+            };
+            pressWith (w.view().master.soloT, ModifierKeys::leftButtonModifier);
+            const bool leftDoes = w.values() != values;
+            pressWith (w.view().master.soloT, ModifierKeys::leftButtonModifier);
+            check1 (view + "the left button presses a button, and once more lets it go", leftDoes && w.values() == values);
             String changed;
             int pressed = 0;
             for (const int button : { ModifierKeys::rightButtonModifier, ModifierKeys::middleButtonModifier })
@@ -1173,9 +1186,7 @@ struct ViewTests
                     if (! b->isEnabled() || b->getWidth() == 0)
                         continue;
                     const int panel = w.proc.uiPanel, zoom = w.proc.uiZoom, slot = w.proc.getActiveSlot(), chosen = w.plot().getChosen(), preset = w.proc.presets.getCurrentIndex(), open = w.proc.uiDynOpen;
-                    const auto c = b->getLocalBounds().getCentre().toFloat();
-                    click (w, *b, c, button);
-                    wait (15);
+                    pressWith (*b, button);
                     if (w.values() != values || openMenu() != nullptr || panel != w.proc.uiPanel || zoom != w.proc.uiZoom || slot != w.proc.getActiveSlot() || chosen != w.plot().getChosen()
                         || preset != w.proc.presets.getCurrentIndex() || open != w.proc.uiDynOpen || theme().isSimple() != simple)
                     {
@@ -1537,6 +1548,59 @@ struct ViewTests
         check1 (name + ": curves and meters at least 3:1 (" + text + ")", lowest >= 3.0);
     }
 
+    /** The letters of a button at rest, under the mouse and pressed: one ink, not white and black in turn, and always 4.5:1. */
+    void underTheMouse()
+    {
+        say ("buttons at rest, under the mouse and pressed:");
+        Window w;
+        for (const bool simple : { true, false })
+            for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
+            {
+                theme().setSimple (simple);
+                theme().setTheme (id);
+                w.proc.presets.load (0);
+                StringArray bad;
+                double lowest = 99.0;
+                int looked = 0;
+                for (const int lit : { 0, 1, 2 })          // nothing lit; everything, with either stream soloed
+                {
+                    for (auto* p : { &pid::bypass, &pid::eqbyp, &pid::delta, &pid::phase }) w.set (*p, lit > 0 ? 1.0f : 0.0f);
+                    w.set (pid::solo, (float) lit);
+                    Registry::get().broadcastTracking (lit > 0);
+                    w.tick();
+                    std::vector<Button*> buttons;
+                    collect (w.view(), buttons);
+                    std::map<std::pair<Component*, String>, bool> white;
+                    for (const auto state : { Button::buttonNormal, Button::buttonOver, Button::buttonDown })
+                    {
+                        for (auto* b : buttons)
+                            if (b->isEnabled()) b->setState (state);
+                        const auto s = probe::shoot (w.ed());
+                        for (auto& t : s.texts)
+                        {
+                            auto* c = w.view().getComponentAt (t.box.getCentre().toInt());
+                            auto* b = dynamic_cast<Button*> (c);
+                            auto* list = dynamic_cast<ChoiceButton*> (c);
+                            if (b == nullptr || ! b->isEnabled() || (list != nullptr && list->isDimmed()))
+                                continue;
+                            const bool light = t.colour.getPerceivedBrightness() > 0.5f;
+                            const String where = t.text + (state == Button::buttonNormal ? " (at rest)" : state == Button::buttonOver ? " (under the mouse)" : " (pressed)");
+                            if (state == Button::buttonNormal) white[{ c, t.text }] = light;
+                            else if (white.count ({ c, t.text }) > 0 && white[{ c, t.text }] != light) bad.addIfNotAlreadyThere (where + " turns " + (light ? "white" : "black"));
+                            if (t.contrast < 4.5) bad.addIfNotAlreadyThere (where + " " + String (t.contrast, 2) + ":1");
+                            lowest = jmin (lowest, t.contrast);
+                            ++looked;
+                        }
+                    }
+                }
+                Registry::get().broadcastTracking (false);
+                check1 (String (simple ? "Simple, " : "Full, ") + (id == ThemeId::Dark ? "Dark" : "Sakura") + ": one ink, at least 4.5:1 (" + String (looked) + " looked at, lowest "
+                            + String (lowest, 2) + ":1) " + bad.joinIntoString (", "),
+                        looked > 60 && bad.isEmpty());
+            }
+        theme().setTheme (ThemeId::Sakura);
+    }
+
     void numbers()
     {
         say ("the numbers, at 100 %:");
@@ -1813,6 +1877,7 @@ struct ViewTests
         findings();
         habits();
         numbers();
+        underTheMouse();
         theFont();
         everySize();
         atRest();
@@ -2877,6 +2942,7 @@ int main (int mainArgc, char* mainArgv[])
 
     // the 1.1.0 listening aids in one picture: Delta on (its button lit), the Match reading under OUTPUT
     press (view.master.delta);
+    view.master.delta.setState (Button::buttonNormal);          // (as it looks once the mouse has left it)
     calm (4.0);
     savePng (*ed, File (prefix + "_delta.png"), 2.0f);
     check1 ("picture with Delta on: the Match reading is shown", get (pid::delta) > 0.5f && view.master.testMatchValid());

@@ -170,6 +170,9 @@ juce::Colour buttonFill (juce::Colour c, bool over, bool down)
     const auto& p = pal();
     if (! over && ! down)
         return c;
+    // a deep colour that carries white letters gets deeper: lighter, the letters would turn black under the mouse
+    if (inkOn (c) == juce::Colours::white && contrastRatio (juce::Colours::white, c) < 7.5f)
+        return c.darker (down ? 0.2f : 0.1f);
     // brightening does nothing to white buttons: tint towards the accent instead
     return p.light ? c.interpolatedWith (p.accent, down ? 0.28f : 0.14f) : c.brighter (down ? 0.15f : 0.07f);
 }

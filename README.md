@@ -149,7 +149,7 @@ New:
   15, nothing below 12.5. Every text has at least 4.5:1 against its background (values that are switched off 3:1), the
   curves are thicker, meters and clip lamps clearer. The Full view keeps its arrangement.
 - The mouse wheel turns the value boxes too; fine wheels and touchpads add up to the same steps.
-- *Copy* can be undone. A and B have an Undo history and a preset name each.
+- *Copy* can be undone, and A and B have a preset name each.
 - Hints for the names, the meters and the lamps as well. Nothing opens larger than the screen.
 
 Fixed:
@@ -160,14 +160,16 @@ Fixed:
   was missing in the lists of the others.
 - Masking detection: two tracks of the same name could not be told apart as the reference, and the choice was lost or went
   to the other one when the project was opened again.
-- A pasted minus sign (−6) was read as plus, `1/3` as 13, `1,200` as 1.2.
-- Curves left the graph with Scale above 100 %, with several bands on one frequency and with a steep low cut of high Q;
-  a handle beyond the range was cut off at the edge.
-- The peak numbers missed short peaks (they show the highest of the last 1.5 s now); the clip lamps stayed dark in Bypass
-  and at exactly 0 dBFS; meters and analyzer fell between bursts of audio more than 250 ms apart (large buffers).
+- A pasted minus sign (−6) was read as plus, `1/3` as 13, and `1,200` as 1200 where only 1.2 can be meant (as a gain it
+  became +30 dB).
+- *Zoom* left curves outside the graph with Scale above 100 %, with several bands on one frequency and with a low cut of
+  high Q; a handle beyond the range was cut off at the edge.
+- The peak numbers forgot a peak that came while a higher one was still shown (they show the highest of the last 1.5 s
+  now); the clip lamps looked at the two streams only and stayed dark when their sum, or the input in Bypass, reached
+  0 dBFS; meters and analyzer fell between bursts of audio more than 250 ms apart (large buffers).
 - A band's solo `[S]` was gone after another band had been heard with Ctrl+Alt; A/B and automation changed which curve
-  group was in front; *GAIN CHANGE* of a band that is off went on moving.
-- The right and the middle mouse button turned value boxes and pressed buttons.
+  group was in front; *GAIN CHANGE* showed a gain for a band that is off.
+- The middle mouse button turned value boxes, and the right and the middle one pressed buttons.
 - `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a
   prompt. From folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path, `( , ; =` in a
   path without a blank, `@` in one with a blank) the scripts say so before the prompt, and what to do, instead of "in use".
